@@ -1,7 +1,7 @@
 # Builds the Windows installer: RAMADAN JARVIS_<version>_x64-setup.exe
 # Requirements on the build PC: Node 20 + yarn, Python 3.11, Rust (rustup), internet for the first run.
 # Usage (PowerShell, repo root):  powershell -ExecutionPolicy Bypass -File desktop\scripts\build-windows.ps1
-param([string]$MongoVersion = "8.0.34")
+param([string]$MongoVersion = "4.4.29")
 $ErrorActionPreference = "Stop"
 
 $Root  = (Resolve-Path "$PSScriptRoot\..\..").Path

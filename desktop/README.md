@@ -45,8 +45,9 @@ powershell -ExecutionPolicy Bypass -File desktop\scripts\build-windows.ps1
 ## Bilinen sınırlar
 - Kod imzalama sertifikası yok: Windows ilk açılışta "Windows kişisel bilgisayarınızı korudu" uyarısı gösterebilir
   (*Ek bilgi → Yine de çalıştır*). Sertifika yıllık ~100–400 $.
-- MongoDB 8.0 resmi olarak Windows 10 22H2 / Windows 11'i hedefler. Eski Windows 10 sürümlerinde sorun olursa
-  `build-windows.ps1 -MongoVersion 7.0.25` ile derleyin.
+- Intel Celeron N4020 gibi düşük güçlü veya AVX olmayan işlemcilerle uyum için varsayılan MongoDB sürümü 4.4.29'dur.
+  Bu sürüm yerel, tek oturumlik masaüstü veritabanı olarak paketlenir.
+  Farklı bir sürüm yalnızca açıkça test edilmiş ve CPU uyumluluğu doğrulanmışsa kullanılmalıdır.
 - WebView2 Windows 10/11'de hazır gelir; yoksa kurulum onu otomatik indirir.
 
 ## Geliştirme (Windows gerekmeden)
