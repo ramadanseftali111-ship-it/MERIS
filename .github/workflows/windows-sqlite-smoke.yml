@@ -51,12 +51,12 @@ jobs:
       - name: Run SQLite smoke executable first time
         shell: pwsh
         working-directory: tests
-        run: .\dist\sqlite_smoke\sqlite_smoke.exe
+        run: .\dist\sqlite_smoke.exe
 
       - name: Run SQLite smoke executable reopen test
         shell: pwsh
         working-directory: tests
-        run: .\dist\sqlite_smoke\sqlite_smoke.exe
+        run: .\dist\sqlite_smoke.exe
 
       - name: Verify isolated database file and integrity
         shell: pwsh
@@ -69,5 +69,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sqlite-smoke-executable
-          path: tests/dist/sqlite_smoke/
+          path: tests/dist/sqlite_smoke.exe
           if-no-files-found: error
