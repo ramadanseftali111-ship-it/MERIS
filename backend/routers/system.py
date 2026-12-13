@@ -1,10 +1,14 @@
-"""Live system summary computed from MongoDB. External services are reported as not connected — never active."""
+"""Live system summary computed from SQLite. External services are reported as not connected — never active."""
 
 from fastapi import APIRouter, Depends
 
+from lib.audit_sqlite import AuditSQLiteRepository
+from lib.agents_sqlite import AgentsSQLiteRepository, PluginsSQLiteRepository
+from lib.auth_store import get_auth_repository
+from lib.core_sqlite import ActionsSQLiteRepository
+from lib.tasks_sqlite import TasksSQLiteRepository
 from lib.automation import run_due_safely
 from lib.dates import today_iso
-from lib.db import db
 from models.core import ExternalService, SystemStatus, utcnow
 from lib.security import require_user
 from routers.agents import online_cutoff
@@ -32,26 +36,30 @@ EXTERNAL_SERVICES = [
 @router.get("/status", response_model=SystemStatus)
 async def system_status(user: dict = Depends(require_user)) -> SystemStatus:
     await run_due_safely()  # polled every 15 s while the app is open: due automations add their tasks promptly
+    runtime = get_auth_repository().runtime
     try:
-        await db.command("ping")
+        with runtime.connect() as connection:
+            connection.execute("SELECT 1").fetchone()
         database = "connected"
     except Exception:
         database = "error"
-    plugins = await db.plugins.find({}, {"_id": 0, "enabled": 1, "capabilities": 1}).to_list(1000)
+    plugins = PluginsSQLiteRepository(runtime).list(1000)
+    tasks = TasksSQLiteRepository(runtime)
+    agents = AgentsSQLiteRepository(runtime)
     return SystemStatus(
         server_time=utcnow(),
         today=today_iso(),
         database=database,
-        tasks_total=await db.tasks.count_documents({}),
-        tasks_open=await db.tasks.count_documents({"status": {"$in": ["todo", "in_progress"]}}),
-        tasks_done=await db.tasks.count_documents({"status": "done"}),
-        agents_total=await db.agents.count_documents({}),
-        agents_online=await db.agents.count_documents({"last_heartbeat_at": {"$gte": online_cutoff()}}),
-        actions_pending=await db.actions.count_documents({"status": "pending_approval", "expires_at": {"$gte": utcnow()}}),
+        tasks_total=tasks.count(),
+        tasks_open=tasks.count(("todo", "in_progress")),
+        tasks_done=tasks.count(("done",)),
+        agents_total=agents.count(),
+        agents_online=agents.count_online(online_cutoff()),
+        actions_pending=ActionsSQLiteRepository(runtime).count_pending(utcnow()),
         plugins_total=len(plugins),
         plugins_enabled=sum(1 for p in plugins if p.get("enabled")),
         capabilities_total=sum(len(p.get("capabilities", [])) for p in plugins),
-        audit_total=await db.audit_events.count_documents({}),
+        audit_total=AuditSQLiteRepository(runtime).count_events(),
         computer_control_enabled=False,
         external_services=await _services(user),
     )

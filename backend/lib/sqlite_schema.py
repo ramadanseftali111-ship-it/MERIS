@@ -7,6 +7,7 @@ It starts from the source_schema.sql design and does not remove or rewrite Mongo
 from __future__ import annotations
 
 import sqlite3
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable
@@ -39,7 +40,7 @@ TTL_COLUMNS = (
     ("hub_oauth_states", "expires_at", 0),
 )
 
-# Source-derived mapping from backend/lib/db.py INDEXES.
+# Source-derived mapping from the SQLite source schema and migration inventory.
 # Names are prefixed because MongoDB index names are only collection-scoped;
 # SQLite requires index names to be unique within the database.
 SOURCE_INDEXES = (
@@ -126,6 +127,8 @@ SOURCE_INDEXES = (
 
 
 def default_schema_path() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys._MEIPASS) / "architecture" / "sqlite_validation" / "source_schema.sql"
     return Path(__file__).resolve().parents[2] / "architecture" / "sqlite_validation" / "source_schema.sql"
 
 

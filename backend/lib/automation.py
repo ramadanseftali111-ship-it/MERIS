@@ -10,7 +10,9 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from lib.audit import record
-from lib.db import db
+from lib.auth_store import get_auth_repository
+from lib.data_sqlite import AutomationSQLiteRepository
+from lib.tasks_sqlite import TasksSQLiteRepository
 from models.core import Task, utcnow
 from models.settings import Automation, AutomationRun
 
@@ -40,7 +42,7 @@ def next_run(a: Automation, after: datetime) -> datetime | None:
 async def create_task_for(a: Automation, trigger: str) -> AutomationRun:
     try:
         task = Task(title=a.task_title, description=a.task_description, priority=a.task_priority)
-        await db.tasks.insert_one(task.model_dump())
+        TasksSQLiteRepository(get_auth_repository().runtime).create(task.model_dump(mode="json"))
         await record(actor="otomasyon", event="task.created", entity_type="task", entity_id=task.id,
                      summary=f"Görev oluşturuldu (otomasyon: {a.title}): {task.title}",
                      details={"automation_id": a.id, "priority": task.priority})
@@ -50,7 +52,7 @@ async def create_task_for(a: Automation, trigger: str) -> AutomationRun:
         logger.exception("automation %s failed", a.id)
         run = AutomationRun(automation_id=a.id, automation_title=a.title, trigger=trigger, status="failed",
                             task_title=a.task_title, error=str(exc)[:300])
-    await db.automation_runs.insert_one(run.model_dump())
+    AutomationSQLiteRepository(get_auth_repository().runtime).append_run(run.model_dump(mode="json"))
     await record(actor="otomasyon", event="automation.run", entity_type="automation", entity_id=a.id,
                  summary=f"Otomasyon çalıştı: {a.title} → {'görev eklendi' if run.status == 'created' else 'hata'}",
                  details={"trigger": trigger, "task_id": run.task_id})
@@ -59,16 +61,14 @@ async def create_task_for(a: Automation, trigger: str) -> AutomationRun:
 
 async def run_due() -> int:
     now = utcnow()
-    due = await db.automations.find({"enabled": True, "next_run_at": {"$lte": now}}, {"_id": 0}).to_list(200)
+    due = AutomationSQLiteRepository(get_auth_repository().runtime).list_due(now)
     created = 0
     for doc in due:
         a = Automation(**doc)
         nxt = next_run(a, now)
-        claimed = await db.automations.update_one(
-            {"id": a.id, "next_run_at": doc["next_run_at"]},
-            {"$set": {"next_run_at": nxt, "last_run_at": now, "updated_at": now}, "$inc": {"run_count": 1}},
-        )
-        if claimed.modified_count == 1:
+        claimed = AutomationSQLiteRepository(get_auth_repository().runtime).claim(
+            a.id, doc["next_run_at"], nxt.isoformat(timespec="seconds") if nxt else None, now)
+        if claimed:
             await create_task_for(a, "schedule")
             created += 1
     return created

@@ -4,8 +4,9 @@ every signed-in user can list voices and pick one. /api/tts falls back to OpenAI
 from fastapi import APIRouter, Depends, HTTPException
 
 from lib.audit import record
+from lib.auth_store import get_auth_repository
+from lib.core_sqlite import VoiceProvidersSQLiteRepository
 from lib.capabilities import capability
-from lib.db import db
 from lib.elevenlabs import ElevenError, list_voices
 from lib.secrets_box import decrypt, encrypt, mask
 from lib.security import require_admin, require_user
@@ -18,12 +19,7 @@ DEFAULT_MODEL = "eleven_multilingual_v2"  # best Turkish quality; eleven_flash_v
 
 
 async def load() -> dict:
-    doc = await db.voice_providers.find_one({"slug": SLUG}, {"_id": 0})
-    if not doc:
-        doc = {"slug": SLUG, "name": "ElevenLabs", "api_key_enc": None, "key_mask": "", "status": "untested", "last_error": "",
-               "last_tested_at": None, "model_id": DEFAULT_MODEL, "default_voice_id": "", "voices": []}
-        await db.voice_providers.insert_one(dict(doc))
-    return doc
+    return VoiceProvidersSQLiteRepository(get_auth_repository().runtime).load(SLUG)
 
 
 def eleven_key(doc: dict) -> str | None:
@@ -56,7 +52,7 @@ async def update(body: VoiceProviderUpdate, user: dict = Depends(require_admin))
         if body.default_voice_id and body.default_voice_id not in {v["id"] for v in doc.get("voices", [])}:
             raise HTTPException(status_code=400, detail="Bu ses listede yok; önce bağlantıyı test edip sesleri yükleyin")
         changes["default_voice_id"] = body.default_voice_id
-    await db.voice_providers.update_one({"slug": SLUG}, {"$set": changes})
+    VoiceProvidersSQLiteRepository(get_auth_repository().runtime).update(SLUG, changes)
     await record(actor=user["username"], event="voice_provider.updated", entity_type="voice_provider", entity_id=SLUG,
                  summary="ElevenLabs ayarları güncellendi", details={k: ("***" if k == "api_key_enc" else v) for k, v in changes.items() if k not in ("voices", "key_mask")})
     return to_public(await load())
@@ -79,7 +75,7 @@ async def test(user: dict = Depends(require_admin)) -> VoiceProviderPublic:
     except Exception as exc:
         changes = {"status": "error", "last_error": f"ElevenLabs'e ulaşılamadı: {type(exc).__name__}"}
     changes["last_tested_at"] = utcnow()
-    await db.voice_providers.update_one({"slug": SLUG}, {"$set": changes})
+    VoiceProvidersSQLiteRepository(get_auth_repository().runtime).update(SLUG, changes)
     await record(actor=user["username"], event="voice_provider.tested", entity_type="voice_provider", entity_id=SLUG,
                  summary=f"ElevenLabs bağlantı testi: {changes['status']}", details={"voices": len(changes.get("voices", []))})
     return to_public(await load())

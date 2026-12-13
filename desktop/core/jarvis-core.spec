@@ -9,19 +9,22 @@ BACKEND = ROOT / "backend"
 
 
 def backend_modules():
-    """Every backend module by file name (importing them at build time would need a database)."""
     mods = ["server"]
-    for pkg in ("lib", "models", "routers"):
-        mods.append(pkg)
-        mods += [f"{pkg}.{p.stem}" for p in (BACKEND / pkg).glob("*.py") if p.stem != "__init__"]
+    for pkg_name in ("lib", "models", "routers"):
+        mods.append(pkg_name)
+        for path in (BACKEND / pkg_name).rglob("*.py"):
+            parts = path.relative_to(BACKEND).with_suffix("").parts
+            if parts[-1] == "__init__":
+                parts = parts[:-1]
+            mods.append(".".join(parts))
     return mods
 
 
 a = Analysis(
     [str(ROOT / "desktop" / "core" / "jarvis_core.py")],
     pathex=[str(BACKEND)],
-    datas=collect_data_files("tzdata"),  # Windows has no IANA time-zone database for zoneinfo
-    hiddenimports=backend_modules() + collect_submodules("uvicorn") + ["argon2", "_argon2_cffi_bindings", "tzdata"],
+    datas=collect_data_files("tzdata") + [(str(ROOT / "architecture" / "sqlite_validation" / "source_schema.sql"), "architecture/sqlite_validation")],  # Windows has no IANA time-zone database for zoneinfo
+    hiddenimports=backend_modules() + collect_submodules("uvicorn") + collect_submodules("httpx") + collect_submodules("cryptography") + ["argon2", "_argon2_cffi_bindings", "tzdata", "multipart", "psutil"],
     excludes=["pandas", "numpy", "emergentintegrations", "pytest", "tkinter", "tests"],
     noarchive=False,
 )

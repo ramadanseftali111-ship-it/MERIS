@@ -10,11 +10,13 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 
 from lib.audit import record
-from lib.db import db
+from lib.data_sqlite import AIProvidersSQLiteRepository
+from lib.auth_store import get_auth_repository
 from lib.llm import LlmError, complete, emergent_key, provider_key
 from lib.secrets_box import encrypt, mask
 from lib.security import require_admin
 from lib.settings_store import get_system, set_system_section
+from lib.settings_sqlite import SettingsSQLiteRepository
 from models.core import utcnow
 from lib.model_router import classify, route_status
 from lib.security import require_user
@@ -43,15 +45,15 @@ async def ensure_ai_providers() -> None:
     """Seeds the three built-in providers once (by slug). Existing records — and their keys — are never touched."""
     now = utcnow()
     for seed in SEED:
-        await db.ai_providers.update_one({"slug": seed["slug"]}, {"$setOnInsert": {
-            **seed, "id": str(uuid.uuid4()), "api_key_enc": None, "key_mask": "", "enabled": True, "builtin": True,
+        AIProvidersSQLiteRepository(get_auth_repository().runtime).upsert_seed({**seed,
+            "id": str(uuid.uuid4()), "api_key_enc": None, "key_mask": "", "enabled": True, "builtin": True,
             "status": "untested", "last_tested_at": None, "last_latency_ms": None, "last_error": "",
-            "created_at": now, "updated_at": now}}, upsert=True)
+            "created_at": now, "updated_at": now})
     # newly supported universal-key models (verified against the Emergent model list) are added, never removed
-    await db.ai_providers.update_one({"slug": "emergent"}, {"$addToSet": {"models": {"$each": EMERGENT_MODELS}}})
+    AIProvidersSQLiteRepository(get_auth_repository().runtime).add_models("emergent", EMERGENT_MODELS)
     # task routing defaults, once: fast GPT-6 Luna for simple chat (owner's choice), stronger models for heavy work
-    sys_doc = await db.system_settings.find_one({}, {"ai_routing": 1}) or {}
-    em = await db.ai_providers.find_one({"slug": "emergent"}, {"id": 1})
+    sys_doc = SettingsSQLiteRepository(get_auth_repository().runtime).get_system()
+    em = AIProvidersSQLiteRepository(get_auth_repository().runtime).get_slug("emergent")
     if "ai_routing" not in sys_doc and em:
         await set_system_section("ai_routing", AiRouting(
             simple=AiRoute(provider_id=em["id"], model="openai/gpt-6-luna"),
@@ -70,7 +72,7 @@ def to_public(doc: dict) -> AiProvider:
 
 
 async def load(provider_id: str) -> dict:
-    doc = await db.ai_providers.find_one({"id": provider_id}, {"_id": 0})
+    doc = AIProvidersSQLiteRepository(get_auth_repository().runtime).get_id(provider_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Sağlayıcı bulunamadı")
     return doc
@@ -78,13 +80,14 @@ async def load(provider_id: str) -> dict:
 
 @router.get("/overview", response_model=AiOverview)
 async def overview() -> AiOverview:
-    docs = await db.ai_providers.find({}, {"_id": 0}).sort([("builtin", -1), ("created_at", 1)]).to_list(200)
+    docs = AIProvidersSQLiteRepository(get_auth_repository().runtime).list()
     return AiOverview(providers=[to_public(d) for d in docs], default=(await get_system()).ai_default)
 
 
 @router.post("/providers", response_model=AiProvider, status_code=201)
 async def create_provider(body: AiProviderCreate, user: dict = Depends(require_admin)) -> AiProvider:
-    if await db.ai_providers.find_one({"slug": body.slug}):
+    existing = AIProvidersSQLiteRepository(get_auth_repository().runtime).get_slug(body.slug)
+    if existing:
         raise HTTPException(status_code=409, detail="Bu sağlayıcı kimliği zaten kayıtlı")
     now = utcnow()
     key = body.api_key.strip() if body.api_key else None
@@ -94,7 +97,7 @@ async def create_provider(body: AiProviderCreate, user: dict = Depends(require_a
            "last_tested_at": None, "last_latency_ms": None, "last_error": "", "created_at": now, "updated_at": now}
     if body.model not in doc["models"]:
         doc["models"] = [body.model, *doc["models"]]
-    await db.ai_providers.insert_one(doc)
+    AIProvidersSQLiteRepository(get_auth_repository().runtime).upsert_seed(doc)
     await record(actor=user["username"], event="ai.provider_created", entity_type="ai_provider", entity_id=doc["id"],
                  summary=f"Yapay zekâ sağlayıcısı eklendi: {body.name}", details={"slug": body.slug, "has_key": bool(key)})
     return to_public(doc)
@@ -123,7 +126,7 @@ async def update_provider(provider_id: str, body: AiProviderUpdate, user: dict =
     if (body.clear_key and doc["kind"] != "emergent") and (await get_system()).ai_default.provider_id == provider_id:
         raise HTTPException(status_code=409, detail="Varsayılan sağlayıcının anahtarı silinemez. Önce başka bir varsayılan seçin.")
     changes["updated_at"] = utcnow()
-    await db.ai_providers.update_one({"id": provider_id}, {"$set": changes})
+    AIProvidersSQLiteRepository(get_auth_repository().runtime).update(provider_id, changes)
     await record(actor=user["username"], event="ai.provider_updated", entity_type="ai_provider", entity_id=provider_id,
                  summary=f"Yapay zekâ sağlayıcısı güncellendi: {doc['name']}",
                  details={"fields": sorted(k for k in changes if k not in ("api_key_enc", "key_mask", "updated_at")),
@@ -136,11 +139,15 @@ async def delete_provider(provider_id: str, user: dict = Depends(require_admin))
     doc = await load(provider_id)
     if doc.get("builtin"):
         raise HTTPException(status_code=409, detail="Yerleşik sağlayıcı silinemez; devre dışı bırakabilirsiniz")
-    await db.ai_providers.delete_one({"id": provider_id})
+    AIProvidersSQLiteRepository(get_auth_repository().runtime).delete(provider_id)
     system = await get_system()
     if system.ai_default.provider_id == provider_id:
         await set_system_section("ai_default", AiDefault().model_dump())
-    await db.ai_agents.update_many({"provider_id": provider_id}, {"$set": {"provider_id": None, "model": None}})
+    from lib.core_sqlite import AIAgentsSQLiteRepository
+    profiles = AIAgentsSQLiteRepository(get_auth_repository().runtime)
+    for profile in profiles.list():
+        if profile["provider_id"] == provider_id:
+            profiles.update(profile["id"], {"provider_id": None, "model": None, "updated_at": utcnow().isoformat(timespec="seconds")})
     await record(actor=user["username"], event="ai.provider_deleted", entity_type="ai_provider", entity_id=provider_id,
                  summary=f"Yapay zekâ sağlayıcısı silindi: {doc['name']}")
 
@@ -162,9 +169,9 @@ async def test_provider(provider_id: str, body: AiTestRequest, user: dict = Depe
         ok, message, reply = False, str(exc), ""
     latency = int((time.perf_counter() - started) * 1000)
     status = "ok" if ok else "error"
-    await db.ai_providers.update_one({"id": provider_id}, {"$set": {
+    AIProvidersSQLiteRepository(get_auth_repository().runtime).update(provider_id, {
         "status": status, "last_tested_at": utcnow(), "last_latency_ms": latency if ok else None,
-        "last_error": "" if ok else message}})
+        "last_error": "" if ok else message})
     await record(actor=user["username"], event="ai.provider_tested", entity_type="ai_provider", entity_id=provider_id,
                  summary=f"Bağlantı testi {'başarılı' if ok else 'başarısız'}: {doc['name']} · {model}",
                  details={"ok": ok, "latency_ms": latency, "model": model})
@@ -202,7 +209,7 @@ async def put_routing(body: AiRouting, user: dict = Depends(require_admin)) -> A
     for task in ("simple", "complex", "coding", "research"):
         route: AiRoute = getattr(body, task)
         if route.provider_id:
-            doc = await db.ai_providers.find_one({"id": route.provider_id}, {"_id": 0, "models": 1, "name": 1})
+            doc = AIProvidersSQLiteRepository(get_auth_repository().runtime).get_id(route.provider_id)
             if not doc:
                 raise HTTPException(status_code=400, detail=f"{task}: sağlayıcı bulunamadı")
             if route.model and route.model not in doc.get("models", []):

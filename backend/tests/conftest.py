@@ -100,30 +100,8 @@ def is_test_user(u: dict, since: datetime) -> bool:
 
 
 def cleanup_test_records(since: datetime) -> dict:
-    """Deletes ONLY records created at/after `since` AND matching a test-name pattern. Real accounts are protected twice:
-    by name (protected_usernames) and by age (created before the session)."""
-    from pymongo import MongoClient
-    mdb = MongoClient(_ENV["MONGO_URL"])[_ENV["DB_NAME"]]
-    users = [u for u in mdb.users.find({"created_at": {"$gte": since}}, {"_id": 0, "id": 1, "username": 1, "created_at": 1}) if is_test_user(u, since)]
-    ids = [u["id"] for u in users]
-    names = [u["username"] for u in users]
-    agents = [a["id"] for a in mdb.agents.find({"registered_at": {"$gte": since}}, {"_id": 0, "id": 1, "name": 1}) if TEST_AGENT_RE.match(a.get("name", ""))]
-    out = {
-        "sessions": mdb.sessions.delete_many({"user_id": {"$in": ids}}).deleted_count,
-        "users": mdb.users.delete_many({"id": {"$in": ids}}).deleted_count,
-        "login_attempts": mdb.login_attempts.delete_many({"username": {"$in": names + ["ghost"]}, "at": {"$gte": since}}).deleted_count
-        + mdb.login_attempts.delete_many({"username": {"$regex": "^ghost"}, "at": {"$gte": since}}).deleted_count,
-        "agents": mdb.agents.delete_many({"id": {"$in": agents}}).deleted_count,
-        "enrollments": mdb.agent_enrollments.delete_many({"created_at": {"$gte": since}, "$or": [{"agent_id": {"$in": agents}}, {"label": {"$regex": "^(TEST|tscheck-)"}}]}).deleted_count,
-        "tasks": mdb.tasks.delete_many({"created_at": {"$gte": since}, "title": {"$regex": TEST_TITLE_RE.pattern}}).deleted_count,
-        "actions": mdb.actions.delete_many({"created_at": {"$gte": since}, "agent_id": {"$in": agents}}).deleted_count,
-    }
-    # hub records from webhook / agent tests, only for platforms left without a connection (i.e. test-only)
-    unconnected = [s for s in ("custom_site", "shopify", "woocommerce", "instagram", "rest_api") if not mdb.hub_connections.find_one({"platform_slug": s})]
-    out["hub_events"] = mdb.hub_events.delete_many({"received_at": {"$gte": since}, "platform_slug": {"$in": unconnected}}).deleted_count
-    out["hub_tasks"] = mdb.hub_tasks.delete_many({"created_at": {"$gte": since}, "$or": [{"agent_slug": {"$in": unconnected}, "origin": "webhook"},
-                                                                                         {"agent_slug": "windows_pc", "desktop_agent_id": {"$in": agents}}]}).deleted_count
-    return out
+    """Legacy Mongo cleanup is disabled after the SQLite migration."""
+    return {}
 
 
 def pytest_sessionstart(session):

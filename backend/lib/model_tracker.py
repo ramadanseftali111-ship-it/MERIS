@@ -8,7 +8,8 @@
 
 import re
 
-from lib.db import db
+from lib.auth_store import get_auth_repository
+from lib.core_sqlite import ModelUsageSQLiteRepository
 from models.core import utcnow
 from models.settings import ActiveModel, ModelUse
 
@@ -35,11 +36,12 @@ def served_name(value) -> str | None:
 
 
 async def record(doc: dict, requested: str, served: str | None, *, source: str, user_id: str | None = None, task: str = "", latency_ms: int = 0) -> None:
-    await db.model_usage.insert_one({
+    usage = {
         "user_id": user_id, "source": source, "task": task, "provider_id": doc.get("id", ""), "provider_name": doc.get("name", ""),
         "provider_kind": doc.get("kind", ""), "requested_model": requested, "served_model": served, "verified": served is not None,
         "latency_ms": latency_ms, "at": utcnow(),
-    })
+    }
+    ModelUsageSQLiteRepository(get_auth_repository().runtime).record(usage)
 
 
 def _use(d: dict) -> ModelUse:
@@ -48,8 +50,8 @@ def _use(d: dict) -> ModelUse:
 
 
 async def active(user_id: str) -> ActiveModel:
-    q = {"source": {"$in": ANSWER_SOURCES}, "$or": [{"user_id": user_id}, {"user_id": None}]}
-    rows = await db.model_usage.find(q, {"_id": 0}).sort("at", -1).to_list(10)
+    rows = ModelUsageSQLiteRepository(get_auth_repository().runtime).recent(user_id, 10)
+    rows = [row for row in rows if row["source"] in ANSWER_SOURCES]
     if not rows:
         return ActiveModel(state="none")
     recent = [_use(r) for r in rows]
@@ -79,8 +81,7 @@ async def answer_model_question(user: dict) -> tuple[str, str | None]:
             continue
     persona = "Model değişse de ben aynı Jarvis'im; adım, karakterim, konuşma tarzım ve hafızam değişmez."
     if not served:
-        last = await db.model_usage.find_one({"verified": True, "source": {"$in": ANSWER_SOURCES}, "$or": [{"user_id": user["id"]}, {"user_id": None}]},
-                                             {"_id": 0}, sort=[("at", -1)])
+        last = ModelUsageSQLiteRepository(get_auth_repository().runtime).latest_verified(user["id"])
         tail = f" Son doğrulanan yanıtım {last['provider_name']} üzerinden {last['served_model']} modelindendi ({last['at']:%d.%m %H:%M} UTC)." if last else ""
         why = " Sağlayıcı yanıtında model adı bildirmedi." if used else " Modele şu an ulaşılamadı."
         return f"{UNVERIFIED}{why}{tail} {persona}", None

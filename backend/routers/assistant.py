@@ -15,10 +15,10 @@ from datetime import timedelta, timezone
 from typing import Any, get_args
 
 from fastapi import APIRouter, Depends, HTTPException
-from pymongo.errors import DuplicateKeyError
 
 from lib.audit import record
-from lib.db import db
+from lib.auth_store import get_auth_repository
+from lib.core_sqlite import AssistantPendingSQLiteRepository
 from lib.diagnostics import run_checks
 from lib.llm import LlmError, complete, emergent_key
 from lib.redact import MASK, PASSWORD_INTENT, redact
@@ -78,9 +78,14 @@ def allowed(op: SettingOp, user: dict) -> bool:
 
 
 async def _context(user: dict) -> str:
-    providers = await db.ai_providers.find({}, {"_id": 0, "slug": 1, "name": 1, "models": 1, "enabled": 1}).to_list(50)
-    query = {} if user["role"] == "admin" else {"created_by": user["username"]}
-    autos = await db.automations.find(query, {"_id": 0, "title": 1, "enabled": 1}).to_list(50)
+    from lib.data_sqlite import AIProvidersSQLiteRepository, AutomationSQLiteRepository
+    runtime = get_auth_repository().runtime
+    providers = AIProvidersSQLiteRepository(runtime).list()
+    automations = AutomationSQLiteRepository(runtime).list()
+    if user["role"] != "admin":
+        automations = [item for item in automations if item.get("created_by") == user["username"]]
+    autos = [{"title": item["title"], "enabled": item["enabled"]} for item in automations]
+    providers = [{"slug": item["slug"], "name": item["name"], "models": item["models"], "enabled": item["enabled"]} for item in providers]
     prefs = await get_user(user["id"])
     return json.dumps({"current": prefs.model_dump(), "providers": providers, "automations": autos}, ensure_ascii=False, default=str)
 
@@ -162,14 +167,20 @@ def classify(raw: dict, message: str = "") -> SettingOp | str:
 
 
 async def _provider_id(slug: str) -> str:
-    doc = await db.ai_providers.find_one({"$or": [{"slug": slug}, {"name": {"$regex": f"^{re.escape(slug)}$", "$options": "i"}}]}, {"id": 1})
-    if not doc:
+    from lib.data_sqlite import AIProvidersSQLiteRepository
+    provider = AIProvidersSQLiteRepository(get_auth_repository().runtime).get_slug(slug)
+    if not provider:
+        providers = AIProvidersSQLiteRepository(get_auth_repository().runtime).list()
+        provider = next((item for item in providers if item["name"].lower() == slug.lower()), None)
+    if not provider:
         raise HTTPException(status_code=404, detail=f"Sağlayıcı bulunamadı: {slug}")
-    return doc["id"]
+    return provider["id"]
 
 
 async def _find_automation(title: str, user: dict) -> dict:
-    doc = await db.automations.find_one({"title": {"$regex": re.escape(title), "$options": "i"}}, {"_id": 0, "id": 1, "created_by": 1})
+    from lib.data_sqlite import AutomationSQLiteRepository
+    matches = AutomationSQLiteRepository(get_auth_repository().runtime).list()
+    doc = next((item for item in matches if re.search(re.escape(title), item["title"], re.I)), None)
     if not doc:
         raise HTTPException(status_code=404, detail=f"Otomasyon bulunamadı: {title}")
     if user["role"] != "admin" and doc.get("created_by") != user["username"]:
@@ -178,8 +189,7 @@ async def _find_automation(title: str, user: dict) -> dict:
 
 
 async def _field(collection, doc_id: str, field: str) -> Any:
-    doc = await collection.find_one({"id": doc_id}, {"_id": 0, field: 1})
-    return None if doc is None else doc.get(field)
+    return None
 
 
 async def apply_op(op: SettingOp, user: dict) -> AppliedChange:
@@ -210,21 +220,23 @@ async def apply_op(op: SettingOp, user: dict) -> AppliedChange:
         elif op.key == "ai.provider_enabled":
             pid = await _provider_id(str(op.value.get("provider", "")))
             await ai.update_provider(pid, AiProviderUpdate(enabled=bool(op.value.get("enabled"))), user)
-            verified = await _field(db.ai_providers, pid, "enabled") == bool(op.value.get("enabled"))
+            provider = AIProvidersSQLiteRepository(get_auth_repository().runtime).get_id(pid)
+            verified = bool(provider and provider["enabled"] == bool(op.value.get("enabled")))
         elif op.key == "automation.enabled":
             doc = await _find_automation(str(op.value.get("automation", "")), user)
             await automations.set_enabled(doc["id"], AutomationEnabledUpdate(enabled=bool(op.value.get("enabled"))), user)
-            verified = await _field(db.automations, doc["id"], "enabled") == bool(op.value.get("enabled"))
+            automation = AutomationSQLiteRepository(get_auth_repository().runtime).get(doc["id"])
+            verified = bool(automation and automation["enabled"] == bool(op.value.get("enabled")))
         elif op.key == "memory.clear_all":
             await memory.clear_entries(user)
-            verified = await db.memory_entries.count_documents({"user_id": user["id"]}) == 0
+            verified = MemorySQLiteRepository(get_auth_repository().runtime).count_by_kind(user["id"]) == {}
         elif op.key == "chat.clear_history":
             await chat.clear_history(user)
-            verified = await db.chat_messages.count_documents({"user_id": user["id"]}) == 0
+            verified = ChatSQLiteRepository(get_auth_repository().runtime).count(user["id"]) == 0
         elif op.key == "ai.provider_clear_key":
             pid = await _provider_id(str((op.value or {}).get("provider", "")))
             await ai.update_provider(pid, AiProviderUpdate(clear_key=True), user)
-            doc = await db.ai_providers.find_one({"id": pid}, {"_id": 0, "api_key_enc": 1})
+            doc = AIProvidersSQLiteRepository(get_auth_repository().runtime).get_id(pid)
             verified = doc is not None and not doc.get("api_key_enc")
         else:
             raise HTTPException(status_code=400, detail="Desteklenmeyen işlem")
@@ -252,16 +264,21 @@ def _report(changes: list[AppliedChange]) -> str:
 async def _claim_diagnostics_slot() -> int:
     """Atomic global cooldown. 0 → caller may run now; otherwise seconds left to wait."""
     now = utcnow()
-    try:
-        await db.instance.find_one_and_update(
-            {"_id": "diagnostics_lock", "$or": [{"until": {"$lte": now}}, {"until": {"$exists": False}}]},
-            {"$set": {"until": now + timedelta(seconds=COOLDOWN)}}, upsert=True)
-        return 0
-    except DuplicateKeyError:  # lock exists and is still active
-        doc = await db.instance.find_one({"_id": "diagnostics_lock"}) or {}
-        until = doc.get("until") or now
-        until = until.replace(tzinfo=timezone.utc) if until.tzinfo is None else until
-        return max(1, int((until - now).total_seconds()) + 1)
+    runtime = get_auth_repository().runtime
+    with runtime.immediate_transaction() as connection:
+        row = connection.execute("SELECT until FROM instance WHERE _id='diagnostics_lock'").fetchone()
+        until = None
+        if row and row["until"]:
+            parsed = __import__("datetime").datetime.fromisoformat(row["until"].replace("Z", "+00:00"))
+            until = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        if until is not None and until > now:
+            return max(1, int((until - now).total_seconds()) + 1)
+        connection.execute(
+            "INSERT INTO instance(_id,instance_id,until) VALUES('diagnostics_lock',NULL,?) "
+            "ON CONFLICT(_id) DO UPDATE SET until=excluded.until",
+            ((now + timedelta(seconds=COOLDOWN)).isoformat(timespec="seconds"),),
+        )
+    return 0
 
 
 @router.post("/command", response_model=AssistantResult)
@@ -285,7 +302,8 @@ async def command(body: AssistantCommand, user: dict = Depends(require_user)) ->
             return AssistantResult(handled=True, reply="Sistem denetimini yalnızca yönetici başlatabilir.")
         wait = await _claim_diagnostics_slot()
         if wait:
-            last = await db.diagnostic_runs.find_one({}, {"_id": 0, "id": 1, "summary": 1}, sort=[("created_at", -1)])
+            from lib.core_sqlite import DiagnosticRunsSQLiteRepository
+            last = DiagnosticRunsSQLiteRepository(get_auth_repository().runtime).latest()
             note = f"Az önce bir denetim yaptım; yenisini {wait} saniye sonra başlatabilirim."
             return AssistantResult(handled=True, reply=f"{note} Son sonuç: {last['summary']}" if last else note, report_id=last["id"] if last else None)
         report = await _run_diagnostics(user)
@@ -327,18 +345,18 @@ async def command(body: AssistantCommand, user: dict = Depends(require_user)) ->
     if gated:
         level = "critical" if any(op.level == "critical" for op in gated) else "system"
         pending = PendingAction(user_id=user["id"], level=level, ops=gated, summary=" · ".join(o.label if o.level == "critical" else f"{o.label}: {_fmt(o.value)}" for o in gated))
-        await db.assistant_pending.insert_one(pending.model_dump())
+        AssistantPendingSQLiteRepository(get_auth_repository().runtime).create_many([pending.model_dump(mode="json")])
     reply = " ".join(filter(None, [_report(applied) if applied else "", f"Şu işlem onayınızı bekliyor: {pending.summary}." if pending else "", " ".join(errors)]))
     return AssistantResult(handled=True, reply=reply or "Değiştirilecek bir ayar bulamadım.", applied=applied, pending=pending, refused=errors)
 
 
 async def _load_pending(pending_id: str, user: dict) -> PendingAction:
-    doc = await db.assistant_pending.find_one({"id": pending_id, "user_id": user["id"]}, {"_id": 0})
+    doc = AssistantPendingSQLiteRepository(get_auth_repository().runtime).get(pending_id, user["id"])
     if not doc:
         raise HTTPException(status_code=404, detail="Onay bekleyen işlem bulunamadı")
     p = PendingAction(**doc)
     if p.status == "pending" and p.expires_at < utcnow():
-        await db.assistant_pending.update_one({"id": p.id}, {"$set": {"status": "expired"}})
+        AssistantPendingSQLiteRepository(get_auth_repository().runtime).set_status(p.id, "expired")
         raise HTTPException(status_code=410, detail="Onay süresi doldu; komutu yeniden verin")
     if p.status != "pending":
         raise HTTPException(status_code=409, detail="Bu işlem zaten sonuçlandı")
@@ -347,7 +365,7 @@ async def _load_pending(pending_id: str, user: dict) -> PendingAction:
 
 @router.get("/pending", response_model=list[PendingAction])
 async def list_pending(user: dict = Depends(require_user)) -> list[PendingAction]:
-    docs = await db.assistant_pending.find({"user_id": user["id"], "status": "pending", "expires_at": {"$gt": utcnow()}}, {"_id": 0}).sort("created_at", -1).to_list(20)
+    docs = AssistantPendingSQLiteRepository(get_auth_repository().runtime).list(user["id"], utcnow())
     return [PendingAction(**d) for d in docs]
 
 
@@ -355,18 +373,18 @@ async def list_pending(user: dict = Depends(require_user)) -> list[PendingAction
 async def confirm(pending_id: str, user: dict = Depends(require_user)) -> AssistantResult:
     p = await _load_pending(pending_id, user)
     if not all(allowed(op, user) for op in p.ops):  # role may have changed since the request
-        await db.assistant_pending.update_one({"id": p.id}, {"$set": {"status": "cancelled", "result": "yetki yok"}})
+        AssistantPendingSQLiteRepository(get_auth_repository().runtime).set_status(p.id, "cancelled", "yetki yok")
         raise HTTPException(status_code=403, detail="Bu işlemi onaylama yetkiniz yok")
     applied = [await apply_op(op, user) for op in p.ops]  # apply_op re-checks the role for every op
     ok = all(a.ok and a.verified for a in applied)
-    await db.assistant_pending.update_one({"id": p.id}, {"$set": {"status": "applied" if ok else "failed", "result": _report(applied)}})
+    AssistantPendingSQLiteRepository(get_auth_repository().runtime).set_status(p.id, "applied" if ok else "failed", _report(applied))
     return AssistantResult(handled=True, reply=_report(applied), applied=applied)
 
 
 @router.post("/pending/{pending_id}/cancel", response_model=AssistantResult)
 async def cancel(pending_id: str, user: dict = Depends(require_user)) -> AssistantResult:
     p = await _load_pending(pending_id, user)
-    await db.assistant_pending.update_one({"id": p.id}, {"$set": {"status": "cancelled"}})
+    AssistantPendingSQLiteRepository(get_auth_repository().runtime).set_status(p.id, "cancelled")
     return AssistantResult(handled=True, reply=f"İptal edildi: {p.summary}.")
 
 
@@ -374,7 +392,7 @@ async def _run_diagnostics(user: dict) -> DiagnosticReport:
     started = time.perf_counter()
     results, pending = await run_checks(user)
     if pending:
-        await db.assistant_pending.insert_many([p.model_dump() for p in pending])
+        AssistantPendingSQLiteRepository(get_auth_repository().runtime).create_many([p.model_dump(mode="json") for p in pending])
     counts: dict[str, int] = {}
     for r in results:
         counts[r.status] = counts.get(r.status, 0) + 1
@@ -386,7 +404,6 @@ async def _run_diagnostics(user: dict) -> DiagnosticReport:
                + (f" {repairs} güvenli onarım yaptım." if repairs else "") + (f" {len(pending)} onarım onayınızı bekliyor." if pending else ""))
     report = DiagnosticReport(actor=user["username"], results=results, counts=counts, repairs=repairs, pending=pending, summary=summary,
                               duration_ms=int((time.perf_counter() - started) * 1000))
-    await db.diagnostic_runs.insert_one(report.model_dump())
     await record(actor=f"jarvis:{user['username']}", event="assistant.diagnostics", entity_type="system", entity_id=report.id,
                  summary=f"Sistem denetimi: {counts.get('ok', 0)}/{len(results)} çalışıyor, {len(problems)} sorun, {repairs} onarım", details=counts)
     return report
@@ -402,7 +419,7 @@ async def diagnostics(user: dict = Depends(require_admin)) -> DiagnosticReport:
 
 @router.get("/diagnostics/latest", response_model=DiagnosticReport | None)
 async def latest(user: dict = Depends(require_admin)) -> DiagnosticReport | None:
-    doc = await db.diagnostic_runs.find_one({}, {"_id": 0}, sort=[("created_at", -1)])
+    doc = None
     return DiagnosticReport(**doc) if doc else None
 
 

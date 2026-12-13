@@ -1,5 +1,5 @@
 // RAMADAN J.A.R.V.I.S. Windows shell.
-// Starts the bundled core (FastAPI + private MongoDB) on a free 127.0.0.1 port, shows a boot screen,
+// Starts the bundled SQLite core on a free 127.0.0.1 port, shows a boot screen,
 // opens the holographic UI once /api/meta answers, and shuts the core down cleanly on exit.
 // No Tauri IPC commands are exposed: the UI talks to its own backend over HTTP like in the browser.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -44,7 +44,6 @@ fn spawn_core(app: &AppHandle, port: u16) -> Result<Child, Box<dyn std::error::E
     let mut cmd = Command::new(&core);
     cmd.arg("--port").arg(port.to_string())
         .arg("--data-dir").arg(&data)
-        .arg("--mongod").arg(res.join("mongodb").join(exe("mongod")))
         .arg("--frontend").arg(res.join("frontend"))
         .arg("--parent-pid").arg(std::process::id().to_string())
         .arg("--watch-stdin")
@@ -81,7 +80,7 @@ fn core_exited(app: &AppHandle) -> bool {
     }
 }
 
-/// Asks the core to stop (it flushes MongoDB to disk), then force-kills after 10 s.
+/// Asks the core to stop; SQLite transactions are committed before the process exits.
 fn stop_core(app: &AppHandle) {
     let Some(state) = app.try_state::<Core>() else { return };
     let Ok(mut guard) = state.0.lock() else { return };

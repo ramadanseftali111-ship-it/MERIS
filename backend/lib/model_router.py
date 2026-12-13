@@ -10,7 +10,8 @@ missing model) are skipped and reported, never pretended. History + memory come 
 
 import re
 
-from lib.db import db
+from lib.auth_store import get_auth_repository
+from lib.data_sqlite import AIProvidersSQLiteRepository
 from lib.llm import provider_key
 from lib.settings_store import get_system
 from models.settings import AiRoute, AiRouteStatus
@@ -40,7 +41,7 @@ def classify(message: str) -> tuple[str, str]:
 async def _usable(route: AiRoute) -> tuple[dict | None, str, str]:
     if not route.provider_id:
         return None, "", "atanmadı (varsayılan model kullanılır)"
-    doc = await db.ai_providers.find_one({"id": route.provider_id}, {"_id": 0})
+    doc = AIProvidersSQLiteRepository(get_auth_repository().runtime).get_id(route.provider_id)
     if not doc:
         return None, "", "sağlayıcı bulunamadı"
     if not doc.get("enabled", True):
@@ -59,7 +60,8 @@ async def route_status() -> list[AiRouteStatus]:
     for task in ORDER:
         route: AiRoute = getattr(routing, task)
         doc, model, reason = await _usable(route)
-        name = doc["name"] if doc else ((await db.ai_providers.find_one({"id": route.provider_id}, {"name": 1}) or {}).get("name", "") if route.provider_id else "")
+        provider = AIProvidersSQLiteRepository(get_auth_repository().runtime).get_id(route.provider_id) if route.provider_id else None
+        name = doc["name"] if doc else (provider["name"] if provider else "")
         out.append(AiRouteStatus(task=task, provider_id=route.provider_id, provider_name=name, model=model or route.model, usable=doc is not None, reason=reason))
     return out
 

@@ -8,7 +8,8 @@ Results: {"summary", "metrics", "items", "draft"?, "notes"} — summary is what 
 import re
 from datetime import datetime, timezone
 
-from lib.db import db
+from lib.auth_store import get_auth_repository
+from lib.hub_sqlite import HubSQLiteRepository
 from lib.hub import connectors as cx
 from lib.hub import engine as en
 from lib.hub.catalog import AGENTS, BY_SLUG, ECOMMERCE, op_def
@@ -50,7 +51,7 @@ class Ctx:
             raise en.HubError(f"{AGENTS[peer]['name']}: {why}")
         child = en.HubTask(agent_slug=peer, op=op, op_name=op_def(peer, op).name, input=inp or {}, origin="handoff", status="running",
                            parent_id=self.task["id"], run_id=self.task.get("run_id"), created_by=self.slug, started_at=utcnow(), data_mode="live")
-        await db.hub_tasks.insert_one(child.model_dump())
+        HubSQLiteRepository(get_auth_repository().runtime).upsert_task(child.model_dump())
         await en.note_handoff(self.slug, peer, "request", f"{AGENTS[self.slug]['name']} → {AGENTS[peer]['name']}: {child.op_name}", self.task["id"], child.id)
         sub = Ctx(child.model_dump())
         await sub.load()
@@ -83,7 +84,8 @@ class Ctx:
     async def llm(self, prompt: str, max_sentences: int = 5) -> str:
         """Default model through the router (complex task). Empty string when no model is usable — caller falls back to rules."""
         default = (await get_system()).ai_default
-        doc = await db.ai_providers.find_one({"id": default.provider_id}, {"_id": 0}) if default.provider_id else None
+        from lib.data_sqlite import AIProvidersSQLiteRepository
+        doc = AIProvidersSQLiteRepository(get_auth_repository().runtime).get_id(default.provider_id) if default.provider_id else None
         if doc and (not doc.get("enabled", True) or not provider_key(doc)):
             doc = None
         mem = await en.recent_memory(self.slug, 5)
@@ -196,7 +198,7 @@ async def comments_review(ctx: Ctx) -> dict:
 async def inbox_check(ctx: Ctx) -> dict:
     """Messages arrive by webhook (Meta does not offer polling for DMs). Unprocessed message events are read here."""
     ctx.method = "webhook"
-    evs = await db.hub_events.find({"platform_slug": ctx.slug, "topic": "message", "processed": {"$ne": True}}, {"_id": 0}).sort("received_at", 1).to_list(50)
+    evs = HubSQLiteRepository(get_auth_repository().runtime).list_unprocessed_events(ctx.slug, 50)
     handed = 0
     for e in evs:
         msg = e.get("message") or {}
@@ -205,7 +207,7 @@ async def inbox_check(ctx: Ctx) -> dict:
             if await ctx.handoff("crm", "customer.answer_order_question", {"customer": msg.get("from", ""), "message": msg.get("text", "")[:500], "order_ref": ref.group(1) if ref else "",
                                                                          "source_agent": ctx.slug, "recipient_id": msg.get("from_id", "")}, "Müşteri sipariş sorusu → Müşteri İlişkileri Ajanı"):
                 handed += 1
-        await db.hub_events.update_one({"id": e["id"]}, {"$set": {"processed": True}})
+        HubSQLiteRepository(get_auth_repository().runtime).mark_event_processed(e["id"])
     return {"summary": f"{len(evs)} yeni mesaj işlendi; {handed} sipariş sorusu Müşteri İlişkileri Ajanına aktarıldı." if evs else "Webhook ile gelen yeni mesaj yok.",
             "metrics": {"mesaj": len(evs), "aktarilan": handed}, "items": [e.get("message", {}) for e in evs][:30]}
 
@@ -293,8 +295,7 @@ async def answer_order_question(ctx: Ctx) -> dict:
 
 async def customers_summary(ctx: Ctx) -> dict:
     since = utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-    qs = await db.hub_tasks.count_documents({"agent_slug": "crm", "op": "customer.answer_order_question", "created_at": {"$gte": since}})
-    pend = await db.hub_approvals.count_documents({"op": "messages.reply", "status": "pending"})
+    qs, pend = HubSQLiteRepository(get_auth_repository().runtime).customer_summary_counts(since)
     return {"summary": f"Bugün {qs} müşteri sorusu işlendi; {pend} yanıt gönderim onayı bekliyor.", "metrics": {"bugun_soru": qs, "onay_bekleyen_yanit": pend}, "items": []}
 
 
@@ -337,7 +338,7 @@ async def payments_reconcile(ctx: Ctx) -> dict:
 # ---------- browser (cloud) with desktop handoff ----------
 async def _to_desktop(ctx: Ctx, why: str) -> None:
     online = await en.desktop_online()
-    await db.hub_tasks.update_one({"id": ctx.task["id"]}, {"$set": {"environment": "desktop", "status": "queued", "progress": 10, "progress_note": "Windows ajanına devredildi"}})
+    HubSQLiteRepository(get_auth_repository().runtime).update_task(ctx.task["id"], {"environment": "desktop", "status": "queued", "progress": 10, "progress_note": "Windows ajanına devredildi"})
     await en.note_handoff(ctx.slug, "windows_pc", "handoff", f"Bulut → Windows ({online[0]['name']}): {why}", ctx.task["id"])
     await en.log("task.env_handoff", f"Görev bulut tarayıcıdan Windows ajanına devredildi: {why}", agent=ctx.slug, task_id=ctx.task["id"], level="warn")
 

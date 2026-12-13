@@ -11,7 +11,8 @@ import uuid
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 
 from lib.audit import record
-from lib.db import db
+from lib.auth_store import get_auth_repository
+from lib.agents_sqlite import AgentsSQLiteRepository
 from lib.security import client_ip, require_admin, require_user
 from models.auth import AgentTokenRotated, EnrollmentCode, EnrollmentCreate
 from models.core import Agent, AgentHeartbeat, AgentRegister, AgentRegistration, AgentView, utcnow
@@ -47,7 +48,7 @@ async def create_enrollment(body: EnrollmentCreate, admin: dict = Depends(requir
     code = secrets.token_urlsafe(24)
     enrollment = {"id": str(uuid.uuid4()), "label": body.label, "code_hash": _hash(code), "used": False,
                   "created_by": admin["username"], "created_at": utcnow(), "expires_at": utcnow() + timedelta(hours=24)}
-    await db.agent_enrollments.insert_one(enrollment)
+    AgentsSQLiteRepository(get_auth_repository().runtime).create_enrollment(enrollment)
     await record(actor=admin["username"], event="agent.enrollment_created", entity_type="enrollment",
                  entity_id=enrollment["id"], summary=f"Tek kullanımlık ajan kayıt kodu oluşturuldu: {body.label or 'etiketsiz'}")
     return EnrollmentCode(id=enrollment["id"], label=body.label, code=code, expires_at=enrollment["expires_at"])
@@ -58,10 +59,8 @@ async def register_agent(body: AgentRegister, request: Request, x_enrollment_key
     enrollment = None
     if x_enrollment_key:
         # atomic single use: two machines can never register with the same code
-        enrollment = await db.agent_enrollments.find_one_and_update(
-            {"code_hash": _hash(x_enrollment_key), "used": False, "expires_at": {"$gt": utcnow()}},
-            {"$set": {"used": True, "used_at": utcnow()}},
-        )
+        now = utcnow()
+        enrollment = AgentsSQLiteRepository(get_auth_repository().runtime).claim_enrollment(_hash(x_enrollment_key), now.isoformat(timespec="seconds"))
     if not enrollment:
         await record(actor="anonymous", event="security.agent_enrollment_rejected", entity_type="agent", entity_id="-",
                      summary=f"Geçersiz/kullanılmış kayıt koduyla ajan kaydı reddedildi: {body.hostname}",
@@ -69,8 +68,9 @@ async def register_agent(body: AgentRegister, request: Request, x_enrollment_key
         raise HTTPException(status_code=401, detail="Geçersiz, süresi dolmuş veya kullanılmış kayıt kodu")
     token = secrets.token_urlsafe(32)
     agent = Agent(**body.model_dump())
-    await db.agents.insert_one({**agent.model_dump(), "token_hash": _hash(token), "enrollment_id": enrollment["id"]})
-    await db.agent_enrollments.update_one({"id": enrollment["id"]}, {"$set": {"agent_id": agent.id}})
+    sqlite_agents = AgentsSQLiteRepository(get_auth_repository().runtime)
+    sqlite_agents.create_agent({**agent.model_dump(), "token_hash": _hash(token), "enrollment_id": enrollment["id"]})
+    sqlite_agents.bind_agent(enrollment["id"], agent.id)
     await record(actor=f"agent:{agent.name}", event="agent.registered", entity_type="agent", entity_id=agent.id,
                  summary=f"Windows ajanı kaydedildi: {agent.name} ({agent.hostname})",
                  details={"hostname": agent.hostname, "agent_version": agent.agent_version, "enrollment_id": enrollment["id"]})
@@ -79,7 +79,7 @@ async def register_agent(body: AgentRegister, request: Request, x_enrollment_key
 
 @router.post("/{agent_id}/heartbeat", response_model=AgentView)
 async def heartbeat(agent_id: str, body: AgentHeartbeat, request: Request, x_agent_token: str = Header(default="")) -> AgentView:
-    doc = await db.agents.find_one({"id": agent_id}, {"_id": 0})
+    doc = AgentsSQLiteRepository(get_auth_repository().runtime).get_agent(agent_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Ajan bulunamadı")
     if doc.get("revoked") or not x_agent_token or not doc.get("token_hash") or not hmac.compare_digest(_hash(x_agent_token), doc["token_hash"]):
@@ -91,19 +91,21 @@ async def heartbeat(agent_id: str, body: AgentHeartbeat, request: Request, x_age
     update: dict = {"last_heartbeat_at": utcnow()}
     if body.agent_version:
         update["agent_version"] = body.agent_version
-    await db.agents.update_one({"id": agent_id}, {"$set": update, "$inc": {"heartbeat_count": 1}})
+    AgentsSQLiteRepository(get_auth_repository().runtime).heartbeat(agent_id, update["last_heartbeat_at"].isoformat(timespec="seconds"), update.get("agent_version"))
     if not was_online:  # audit presence transitions, not every beat
         await record(actor=f"agent:{doc['name']}", event="agent.online", entity_type="agent", entity_id=agent_id,
                      summary=f"Ajan çevrimiçi oldu: {doc['name']}")
-    return to_view(await db.agents.find_one({"id": agent_id}, {"_id": 0}))
+    updated = AgentsSQLiteRepository(get_auth_repository().runtime).get_agent(agent_id)
+    return to_view(updated)
 
 
 @router.post("/{agent_id}/revoke", response_model=AgentView)
 async def revoke_agent(agent_id: str, admin: dict = Depends(require_admin)) -> AgentView:
-    result = await db.agents.update_one({"id": agent_id}, {"$set": {"revoked": True, "revoked_at": utcnow(), "token_hash": ""}})
-    if result.matched_count == 0:
+    revoked = AgentsSQLiteRepository(get_auth_repository().runtime).revoke(agent_id, utcnow().isoformat(timespec="seconds"))
+    result_matched = revoked
+    if not result_matched:
         raise HTTPException(status_code=404, detail="Ajan bulunamadı")
-    doc = await db.agents.find_one({"id": agent_id}, {"_id": 0})
+    doc = AgentsSQLiteRepository(get_auth_repository().runtime).get_agent(agent_id)
     await record(actor=admin["username"], event="agent.revoked", entity_type="agent", entity_id=agent_id,
                  summary=f"Ajan kimliği iptal edildi: {doc['name']}")
     return to_view(doc)
@@ -111,13 +113,13 @@ async def revoke_agent(agent_id: str, admin: dict = Depends(require_admin)) -> A
 
 @router.post("/{agent_id}/rotate-token", response_model=AgentTokenRotated)
 async def rotate_agent_token(agent_id: str, admin: dict = Depends(require_admin)) -> AgentTokenRotated:
-    doc = await db.agents.find_one({"id": agent_id}, {"_id": 0})
+    doc = AgentsSQLiteRepository(get_auth_repository().runtime).get_agent(agent_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Ajan bulunamadı")
     if doc.get("revoked"):
         raise HTTPException(status_code=409, detail="İptal edilmiş ajanın anahtarı yenilenemez; yeni kayıt kodu oluşturun")
     token = secrets.token_urlsafe(32)
-    await db.agents.update_one({"id": agent_id}, {"$set": {"token_hash": _hash(token)}})
+    AgentsSQLiteRepository(get_auth_repository().runtime).rotate_token(agent_id, _hash(token))
     await record(actor=admin["username"], event="agent.token_rotated", entity_type="agent", entity_id=agent_id,
                  summary=f"Ajan anahtarı yenilendi: {doc['name']}")
     return AgentTokenRotated(agent_id=agent_id, agent_token=token)
@@ -125,13 +127,13 @@ async def rotate_agent_token(agent_id: str, admin: dict = Depends(require_admin)
 
 @router.get("", response_model=list[AgentView])
 async def list_agents(_: dict = Depends(require_user)) -> list[AgentView]:
-    docs = await db.agents.find({}, {"_id": 0, "token_hash": 0}).sort("registered_at", -1).to_list(200)
+    docs = AgentsSQLiteRepository(get_auth_repository().runtime).list_agents(200)
     return [to_view(doc) for doc in docs]
 
 
 @router.get("/{agent_id}", response_model=AgentView)
 async def get_agent(agent_id: str, _: dict = Depends(require_user)) -> AgentView:
-    doc = await db.agents.find_one({"id": agent_id}, {"_id": 0, "token_hash": 0})
+    doc = AgentsSQLiteRepository(get_auth_repository().runtime).get_agent(agent_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Ajan bulunamadı")
     return to_view(doc)
@@ -142,7 +144,7 @@ from lib.capabilities import capability, static  # noqa: E402
 
 @capability("pc_control", "Windows bilgisayar kontrolü", "Bilgisayar", "Dosya, program ve tarayıcı işlemlerini bilgisayarında yürütme", module="agents")
 async def _cap_pc(user: dict) -> tuple[str, str]:
-    n = await db.agents.count_documents({})
+    n = AgentsSQLiteRepository(get_auth_repository().runtime).count()
     return "unavailable", f"yürütücü henüz geliştirilmedi ({n} kayıtlı bilgisayar)"
 
 

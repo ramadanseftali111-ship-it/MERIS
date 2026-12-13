@@ -11,8 +11,7 @@ import hashlib
 import hmac
 import os
 import secrets
-import uuid
-from datetime import timedelta, timezone
+from datetime import timedelta
 from urllib.parse import urlparse
 
 from argon2 import PasswordHasher
@@ -20,8 +19,8 @@ from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatc
 from fastapi import Depends, HTTPException, Request
 
 from lib.audit import current_actor, record
+from lib.auth_store import get_auth_repository
 from lib.config import trust_proxy
-from lib.db import db
 from models.core import utcnow
 
 SESSION_COOKIE = "jarvis_session"
@@ -75,11 +74,6 @@ def origin_allowed(request: Request, origin: str) -> bool:
     return bool(host) and urlparse(origin).netloc == host  # same-origin is always safe
 
 
-def aware(dt):
-    """Mongo returns naive UTC datetimes; make them comparable with utcnow()."""
-    return dt.replace(tzinfo=timezone.utc) if dt is not None and dt.tzinfo is None else dt
-
-
 def actor_name() -> str:
     return current_actor.get() or "anonymous"
 
@@ -98,11 +92,10 @@ async def create_session(user: dict, request: Request) -> tuple[str, str, object
     csrf = secrets.token_urlsafe(32)
     now = utcnow()
     expires = now + timedelta(hours=max_hours())
-    await db.sessions.insert_one({
-        "id": str(uuid.uuid4()), "token_hash": sha256(token), "csrf": csrf, "user_id": user["id"],
-        "created_at": now, "last_seen_at": now, "expires_at": expires,
-        "ip": client_ip(request), "user_agent": request.headers.get("user-agent", "")[:200],
-    })
+    get_auth_repository().create_session(
+        token_hash=sha256(token), csrf=csrf, user_id=user["id"], created_at=now,
+        expires_at=expires, ip=client_ip(request), user_agent=request.headers.get("user-agent", "")[:200],
+    )
     return token, csrf, expires
 
 
@@ -110,22 +103,13 @@ async def load_session(request: Request) -> tuple[dict, dict] | None:
     token = request.cookies.get(SESSION_COOKIE)
     if not token:
         return None
-    session = await db.sessions.find_one({"token_hash": sha256(token)}, {"_id": 0})
-    if not session:
+    result = get_auth_repository().validate_session(sha256(token), utcnow(), idle_minutes())
+    if result.status == "expired":
+        await record(actor="system", event="auth.session_expired", entity_type="session", entity_id=result.session["id"],
+                     summary="Oturum süresi doldu", details={"user_id": result.session["user_id"]})
+    if result.status != "valid":
         return None
-    now = utcnow()
-    session["expires_at"], session["last_seen_at"] = aware(session["expires_at"]), aware(session["last_seen_at"])
-    if session["expires_at"] <= now or session["last_seen_at"] + timedelta(minutes=idle_minutes()) <= now:
-        await db.sessions.delete_one({"id": session["id"]})
-        await record(actor="system", event="auth.session_expired", entity_type="session", entity_id=session["id"],
-                     summary="Oturum süresi doldu", details={"user_id": session["user_id"]})
-        return None
-    user = await db.users.find_one({"id": session["user_id"]}, {"_id": 0})
-    if not user or user.get("disabled"):
-        await db.sessions.delete_one({"id": session["id"]})
-        return None
-    await db.sessions.update_one({"id": session["id"]}, {"$set": {"last_seen_at": now}})
-    return session, user
+    return result.session, result.user
 
 
 async def require_session(request: Request) -> tuple[dict, dict]:
@@ -164,30 +148,26 @@ async def require_admin(request: Request, user: dict = Depends(require_user)) ->
 # ---------- brute force ----------
 async def login_locked(username: str, ip: str) -> bool:
     since = utcnow() - FAILURE_WINDOW
-    by_user = await db.login_attempts.count_documents({"username": username, "at": {"$gte": since}})
-    by_ip = await db.login_attempts.count_documents({"ip": ip, "at": {"$gte": since}})
-    return by_user >= MAX_USER_FAILURES or by_ip >= MAX_IP_FAILURES
+    counts = get_auth_repository().count_login_failures(username, ip, since)
+    return counts["by_username"] >= MAX_USER_FAILURES or counts["by_ip"] >= MAX_IP_FAILURES
 
 
 async def note_failure(username: str, ip: str) -> None:
-    await db.login_attempts.insert_one({"username": username, "ip": ip, "at": utcnow()})
+    get_auth_repository().note_login_failure(username, ip, utcnow())
 
 
 async def clear_failures(username: str) -> None:
-    await db.login_attempts.delete_many({"username": username})
+    get_auth_repository().clear_login_failures(username)
 
 
 # ---------- bootstrap ----------
 async def ensure_admin() -> None:
     """Seed the first admin from backend/.env (never from source). No-op once any admin exists."""
-    if await db.users.count_documents({"role": "admin"}):
-        return
     username = os.environ.get("ADMIN_USERNAME", "").strip().lower()
     password = os.environ.get("ADMIN_PASSWORD", "")
-    if not username or len(password) < 12:
+    if not username or len(password) < 12 or not get_auth_repository().needs_first_admin():
         return
-    user = {"id": str(uuid.uuid4()), "username": username, "display_name": "Ramazan", "role": "admin",
-            "disabled": False, "created_at": utcnow(), "password_hash": hash_password(password)}
-    await db.users.insert_one(user)
-    await record(actor="system", event="user.created", entity_type="user", entity_id=user["id"],
-                 summary=f"İlk yönetici hesabı oluşturuldu: {username}", details={"role": "admin"})
+    user = get_auth_repository().create_first_admin(username=username, display_name="Ramazan", password_hash=hash_password(password))
+    if user:
+        await record(actor="system", event="user.created", entity_type="user", entity_id=user["id"],
+                     summary=f"İlk yönetici hesabı oluşturuldu: {username}", details={"role": "admin"})

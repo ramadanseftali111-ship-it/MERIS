@@ -40,9 +40,9 @@ from lib.hub.engine import ensure_agents as ensure_hub_agents, worker_loop as hu
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
-from lib.db import client, db, ensure_indexes
+# SQLite data access for the desktop application
 from lib.audit import record
+from lib.auth_store import cleanup_auth_loop, get_auth_repository
 from lib.security import allowed_origins, client_ip, ensure_admin, origin_allowed, require_admin, require_user
 
 
@@ -50,21 +50,25 @@ async def _bootstrap() -> None:
     from lib.hub import netguard
     if netguard.test_allow_env_set():  # ignored outside pytest anyway (fail-closed); flag the misconfiguration loudly
         logging.getLogger(__name__).error("HUB_NETGUARD_TEST_ALLOW is set in the server environment; it is IGNORED outside tests. Remove it.")
-    await ensure_indexes()
+    # MongoDB startup seeding and index creation are removed.
     await ensure_instance()
     await ensure_admin()
-    await ensure_ai_providers()
-    await ensure_hub_agents()
-
+    # AI and Hub seeds use SQLite repositories during startup.
 
 # Startup runs before the yield, shutdown after it. Add your own setup/teardown here.
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.index_task = asyncio.create_task(_bootstrap())  # background: a big index build must not block boot
     app.state.hub_worker = asyncio.create_task(hub_worker_loop())  # expert-agent task queue + scheduler
+    app.state.auth_cleanup = asyncio.create_task(cleanup_auth_loop())
     yield
+    if app.state.auth_cleanup is not None:
+        app.state.auth_cleanup.cancel()
+        try:
+            await app.state.auth_cleanup
+        except asyncio.CancelledError:
+            pass
     app.state.hub_worker.cancel()
-    client.close()
 
 
 # Create the main app without a prefix
@@ -92,12 +96,14 @@ async def root():
 async def create_status_check(input: StatusCheckCreate):
     status_dict = input.model_dump()
     status_obj = StatusCheck(**status_dict)
-    _ = await db.status_checks.insert_one(status_obj.model_dump())
+    from lib.core_sqlite import StatusChecksSQLiteRepository
+    StatusChecksSQLiteRepository(get_auth_repository().runtime).create(status_obj.model_dump(mode="json"))
     return status_obj
 
 @api_router.get("/status", response_model=List[StatusCheck], dependencies=[Depends(require_admin)])
 async def get_status_checks():
-    status_checks = await db.status_checks.find().to_list(1000)
+    from lib.core_sqlite import StatusChecksSQLiteRepository
+    status_checks = StatusChecksSQLiteRepository(get_auth_repository().runtime).list(1000)
     return [StatusCheck(**status_check) for status_check in status_checks]
 
 app.add_middleware(
