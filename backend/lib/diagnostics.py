@@ -8,7 +8,8 @@ import time
 import uuid
 
 from lib.automation import next_run, run_due
-from lib.db import db
+from lib.auth_store import get_auth_repository
+from lib.data_sqlite import AIProvidersSQLiteRepository, AutomationSQLiteRepository, MemorySQLiteRepository
 from lib.llm import LlmError, complete, emergent_key, provider_key
 from lib.secrets_box import decrypt, encryption_ready
 from lib.settings_store import get_system, get_user, set_user_section
@@ -37,11 +38,11 @@ async def _check_provider(doc: dict) -> CheckResult:
     try:
         await complete(doc, doc["model"], "Kısa cevap ver.", [{"role": "user", "content": "Bağlantı testi. Sadece OK yaz."}], timeout=40, source="test")
         ms = int((time.perf_counter() - started) * 1000)
-        await db.ai_providers.update_one({"id": doc["id"]}, {"$set": {"status": "ok", "last_tested_at": utcnow(), "last_latency_ms": ms, "last_error": ""}})
+        AIProvidersSQLiteRepository(get_auth_repository().runtime).update(doc["id"], {"status": "ok", "last_tested_at": utcnow(), "last_latency_ms": ms, "last_error": ""})
         return CheckResult(id=cid, area="Yapay zekâ", name=name, status="ok", detail=f"{doc['model']} · {ms} ms", section="yapay-zeka")
     except LlmError as exc:
         stale = doc.get("status") == "ok"
-        await db.ai_providers.update_one({"id": doc["id"]}, {"$set": {"status": "error", "last_tested_at": utcnow(), "last_latency_ms": None, "last_error": str(exc)}})
+        AIProvidersSQLiteRepository(get_auth_repository().runtime).update(doc["id"], {"status": "error", "last_tested_at": utcnow(), "last_latency_ms": None, "last_error": str(exc)})
         auth = "401" in str(exc) or "403" in str(exc)
         return CheckResult(id=cid, area="Yapay zekâ", name=name, status="failing" if auth else "connection_error", detail=doc["model"],
                            cause=str(exc), section="api" if auth else "yapay-zeka",
@@ -52,7 +53,7 @@ async def _check_provider(doc: dict) -> CheckResult:
 async def run_checks(user: dict) -> tuple[list[CheckResult], list[PendingAction]]:
     results: list[CheckResult] = []
     pending: list[PendingAction] = []
-    providers = await db.ai_providers.find({}, {"_id": 0}).to_list(100)
+    providers = AIProvidersSQLiteRepository(get_auth_repository().runtime).list()
     system = await get_system()
     prefs = await get_user(user["id"])
 
@@ -97,10 +98,10 @@ async def run_checks(user: dict) -> tuple[list[CheckResult], list[PendingAction]
     probe = f"denetim-{uuid.uuid4().hex[:8]}"
     try:
         from routers.chat import recall
-        await db.memory_entries.insert_one(MemoryEntry(user_id=user["id"], kind="note", content=f"Sistem denetimi sınama kaydı {probe}", tags=["denetim"]).model_dump())
+        MemorySQLiteRepository(get_auth_repository().runtime).create(MemoryEntry(user_id=user["id"], kind="note", content=f"Sistem denetimi sınama kaydı {probe}", tags=["denetim"]).model_dump(mode="json"))
         entries, _ = await recall(user["id"], probe)
         found = any(probe in e["content"] for e in entries)
-        await db.memory_entries.delete_many({"user_id": user["id"], "content": {"$regex": probe}})
+        MemorySQLiteRepository(get_auth_repository().runtime).delete_probe(user_id=user["id"], probe=probe)
         c = prefs.conversation
         results.append(CheckResult(id="memory", area="Hafıza", name="Uzun süreli hafıza (kaydet → geri çağır → sil)", section="uzun-hafiza",
                                    status="ok" if found else "failing",
@@ -144,7 +145,7 @@ async def run_checks(user: dict) -> tuple[list[CheckResult], list[PendingAction]
                                    detail=f"{hw.cpu_model} · {hw.cpu_logical} çekirdek · RAM %{hw.ram_percent:.0f} · {'GPU yok' if not hw.gpus else hw.gpus[0].name}"))
         disks = await asyncio.to_thread(_disks)
         full = [x for x in disks if x.percent >= 90]
-        await db.command("ping")
+        get_auth_repository().runtime.check_runtime()
         results.append(CheckResult(id="storage", area="Depolama", name="Depolama ve veritabanı", section="depolama",
                                    status="failing" if full else "ok", detail=", ".join(f"{x.mount} %{x.percent:.0f}" for x in disks),
                                    cause=f"Disk neredeyse dolu: {', '.join(x.mount for x in full)}" if full else "",
@@ -153,15 +154,17 @@ async def run_checks(user: dict) -> tuple[list[CheckResult], list[PendingAction]
         results.append(CheckResult(id="hardware", area="Donanım", name="Donanım / depolama okuma", status="failing", cause=str(exc)[:200], section="donanim"))
 
     # 7. automations: overdue / unscheduled → safe repair (process due + reschedule)
-    autos = [Automation(**a) for a in await db.automations.find({"enabled": True}, {"_id": 0}).to_list(200)]
+    autos = [Automation(**a) for a in AutomationSQLiteRepository(get_auth_repository().runtime).list() if a["enabled"]]
     now = utcnow()
     overdue = [a for a in autos if a.next_run_at and (now - a.next_run_at).total_seconds() > 20 * 60]
     unscheduled = [a for a in autos if a.next_run_at is None and a.schedule_type != "once"]
     notes = []
     if overdue:
         notes.append(f"{await run_due()} gecikmiş görev eklendi")
+    repo = AutomationSQLiteRepository(get_auth_repository().runtime)
     for a in unscheduled:
-        await db.automations.update_one({"id": a.id}, {"$set": {"next_run_at": next_run(a, now)}})
+        nxt = next_run(a, now)
+        repo.replace({**a.model_dump(mode="json"), "next_run_at": nxt.isoformat(timespec="seconds") if nxt else None, "updated_at": now.isoformat(timespec="seconds")})
     if unscheduled:
         notes.append(f"{len(unscheduled)} otomasyon yeniden planlandı")
     import os

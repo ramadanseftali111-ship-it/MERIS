@@ -1,12 +1,12 @@
 """Login / logout / session info / password change, plus admin user management."""
 
-import uuid
+import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from lib.audit import record
+from lib.auth_store import get_auth_repository
 from lib.config import cookie_secure, is_desktop, mode
-from lib.db import db
 from lib.security import (
     CSRF_COOKIE, MIN_PASSWORD_LENGTH, SESSION_COOKIE, clear_failures, client_ip, create_session, hash_password, idle_minutes,
     login_locked, max_hours, note_failure, public_user, require_admin, require_session, require_user, verify_password,
@@ -14,7 +14,6 @@ from lib.security import (
 from models.auth import (
     LoginRequest, PasswordChange, SessionInfo, SetupRequest, SetupStatus, UserCreate, UserDisabledUpdate, UserPublic,
 )
-from models.core import utcnow
 
 router = APIRouter(tags=["auth"])
 
@@ -39,7 +38,7 @@ async def login(body: LoginRequest, request: Request, response: Response) -> Ses
         await record(actor=username, event="auth.login_locked", entity_type="user", entity_id=username,
                      summary=f"Çok fazla hatalı deneme, giriş geçici olarak kilitli: {username}", details={"ip": ip})
         raise HTTPException(status_code=429, detail="Çok fazla hatalı deneme. 15 dakika sonra tekrar deneyin.")
-    user = await db.users.find_one({"username": username}, {"_id": 0})
+    user = get_auth_repository().find_user_by_username(username)
     if not verify_password(user["password_hash"] if user else None, body.password) or (user and user.get("disabled")):
         await note_failure(username, ip)
         await record(actor=username, event="auth.login_failed", entity_type="user", entity_id=username,
@@ -49,7 +48,7 @@ async def login(body: LoginRequest, request: Request, response: Response) -> Ses
     if len(body.password) < MIN_PASSWORD_LENGTH and not user.get("must_change_password"):
         # the plaintext is only known here: weak legacy passwords must be replaced before anything else works
         user["must_change_password"] = True
-        await db.users.update_one({"id": user["id"]}, {"$set": {"must_change_password": True}})
+        get_auth_repository().set_must_change_password(user["id"], True)
         await record(actor=username, event="auth.password_change_required", entity_type="user", entity_id=user["id"],
                      summary=f"Şifre politikanın altında ({MIN_PASSWORD_LENGTH} karakter); yeni şifre zorunlu: {username}")
     token, csrf, expires = await create_session(user, request)
@@ -62,7 +61,7 @@ async def login(body: LoginRequest, request: Request, response: Response) -> Ses
 @router.post("/auth/logout", status_code=204)
 async def logout(response: Response, ctx: tuple[dict, dict] = Depends(require_session)) -> Response:
     session, user = ctx
-    await db.sessions.delete_one({"id": session["id"]})
+    get_auth_repository().delete_session(session["id"])
     await record(actor=user["username"], event="auth.logout", entity_type="user", entity_id=user["id"],
                  summary=f"Oturum kapatıldı: {user['username']}")
     response.status_code = 204
@@ -71,7 +70,7 @@ async def logout(response: Response, ctx: tuple[dict, dict] = Depends(require_se
 
 
 async def _needs_setup() -> bool:
-    return is_desktop() and not await db.users.count_documents({"role": "admin"})
+    return is_desktop() and get_auth_repository().needs_first_admin()
 
 
 @router.get("/auth/setup", response_model=SetupStatus)
@@ -84,13 +83,11 @@ async def first_run_setup(body: SetupRequest, request: Request, response: Respon
     """Desktop first run only: creates the first admin on this PC. Closed forever once any admin exists."""
     if not await _needs_setup():
         raise HTTPException(status_code=409, detail="İlk kurulum zaten tamamlandı")
-    claimed = await db.instance.find_one_and_update(  # atomic: two parallel requests can never both win
-        {"_id": "self", "setup_done": {"$ne": True}}, {"$set": {"setup_done": True, "setup_at": utcnow()}})
-    if not claimed:
+    user = get_auth_repository().create_first_admin(
+        username=body.username, display_name=body.display_name, password_hash=hash_password(body.password),
+    )
+    if not user:
         raise HTTPException(status_code=409, detail="İlk kurulum zaten tamamlandı")
-    user = {"id": str(uuid.uuid4()), "username": body.username, "display_name": body.display_name or body.username,
-            "role": "admin", "disabled": False, "created_at": utcnow(), "password_hash": hash_password(body.password)}
-    await db.users.insert_one(user)
     await record(actor=body.username, event="user.created", entity_type="user", entity_id=user["id"],
                  summary=f"Masaüstü ilk kurulum: yönetici hesabı oluşturuldu: {body.username}",
                  details={"role": "admin", "ip": client_ip(request)})
@@ -114,8 +111,7 @@ async def change_password(body: PasswordChange, ctx: tuple[dict, dict] = Depends
         raise HTTPException(status_code=400, detail="Mevcut şifre hatalı")
     if body.new_password == body.current_password:
         raise HTTPException(status_code=400, detail="Yeni şifre mevcut şifreyle aynı olamaz")
-    await db.users.update_one({"id": user["id"]}, {"$set": {"password_hash": hash_password(body.new_password), "must_change_password": False}})
-    await db.sessions.delete_many({"user_id": user["id"], "id": {"$ne": session["id"]}})  # sign out other devices
+    get_auth_repository().update_password_and_revoke_sessions(user["id"], hash_password(body.new_password), session["id"])
     await record(actor=user["username"], event="auth.password_changed", entity_type="user", entity_id=user["id"],
                  summary="Şifre değiştirildi; diğer oturumlar kapatıldı")
     return Response(status_code=204)
@@ -123,17 +119,19 @@ async def change_password(body: PasswordChange, ctx: tuple[dict, dict] = Depends
 
 @router.get("/users", response_model=list[UserPublic])
 async def list_users(_: dict = Depends(require_admin)) -> list[UserPublic]:
-    docs = await db.users.find({}, {"_id": 0, "password_hash": 0}).sort("created_at", 1).to_list(200)
+    docs = get_auth_repository().list_users()[:200]
     return [UserPublic(**d) for d in docs]
 
 
 @router.post("/users", response_model=UserPublic, status_code=201)
 async def create_user(body: UserCreate, admin: dict = Depends(require_admin)) -> UserPublic:
-    if await db.users.find_one({"username": body.username}):
-        raise HTTPException(status_code=409, detail="Bu kullanıcı adı zaten var")
-    user = {"id": str(uuid.uuid4()), "username": body.username, "display_name": body.display_name or body.username,
-            "role": body.role, "disabled": False, "created_at": utcnow(), "password_hash": hash_password(body.password)}
-    await db.users.insert_one(user)
+    try:
+        user = get_auth_repository().create_user(username=body.username, display_name=body.display_name,
+                                                 role=body.role, password_hash=hash_password(body.password))
+    except sqlite3.IntegrityError:
+        if get_auth_repository().find_user_by_username(body.username):
+            raise HTTPException(status_code=409, detail="Bu kullanıcı adı zaten var")
+        raise
     await record(actor=admin["username"], event="user.created", entity_type="user", entity_id=user["id"],
                  summary=f"Kullanıcı oluşturuldu: {body.username} ({body.role})", details={"role": body.role})
     return UserPublic(**public_user(user))
@@ -143,12 +141,9 @@ async def create_user(body: UserCreate, admin: dict = Depends(require_admin)) ->
 async def set_user_disabled(user_id: str, body: UserDisabledUpdate, admin: dict = Depends(require_admin)) -> UserPublic:
     if user_id == admin["id"] and body.disabled:
         raise HTTPException(status_code=400, detail="Kendi hesabınızı devre dışı bırakamazsınız")
-    result = await db.users.update_one({"id": user_id}, {"$set": {"disabled": body.disabled}})
-    if result.matched_count == 0:
+    if not get_auth_repository().set_disabled(user_id, body.disabled):
         raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
-    if body.disabled:
-        await db.sessions.delete_many({"user_id": user_id})
-    doc = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
+    doc = get_auth_repository().find_user_by_id(user_id)
     await record(actor=admin["username"], event="user.disabled" if body.disabled else "user.enabled", entity_type="user",
                  entity_id=user_id, summary=f"Kullanıcı {'devre dışı bırakıldı' if body.disabled else 'etkinleştirildi'}: {doc['username']}")
     return UserPublic(**doc)

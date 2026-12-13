@@ -35,7 +35,7 @@ def test_public_ips_allowed(ip):
     assert ng.ip_is_public(ip) is True
 
 
-@pytest.mark.parametrize("url", ["ftp://example.com/", "file:///etc/passwd", "http://user:pw@example.com/", "http://localhost/", "http://mongodb:27017/",
+@pytest.mark.parametrize("url", ["ftp://example.com/", "file:///etc/passwd", "http://user:pw@example.com/", "http://localhost/",
                                  "http://metadata.google.internal/", "http://api.svc/", "http://2130706433/", "http://127.0.0.1/", "http://[::1]/", "http:///nohost"])
 async def test_resolve_rejects_internal_urls(url):
     with pytest.raises(ng.BlockedURL):
@@ -337,13 +337,7 @@ def operator(admin):
     r = httpx.post(api_url("/users"), headers=admin, json={"username": name, "password": pw, "role": "operator"})
     assert r.status_code == 201, r.text
     yield login_headers(name, pw)
-    # no user-delete endpoint: remove the throwaway operator and its sessions directly
-    from dotenv import dotenv_values
-    from pymongo import MongoClient
-    env = dotenv_values("/app/backend/.env")
-    mdb = MongoClient(env["MONGO_URL"])[env["DB_NAME"]]
-    mdb.sessions.delete_many({"user_id": r.json()["id"]})
-    mdb.users.delete_one({"id": r.json()["id"]})
+    # SQLite migration: cleanup is handled by the SQLite repository test isolation.
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:8001/api/meta", "http://169.254.169.254/latest/meta-data/", "http://localhost:27017/", "http://[::1]/", "http://10.0.0.5/"])

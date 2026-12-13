@@ -1,21 +1,17 @@
 """RAMADAN J.A.R.V.I.S. desktop core.
 
-Started by the Windows app (desktop/src-tauri). Runs, on this PC only:
-  1. a private MongoDB (bundled mongod.exe, data in %LOCALAPPDATA%\\com.ramadan.jarvis\\db, small cache for low-end PCs)
-  2. the SAME FastAPI backend as the cloud deployment (JARVIS_MODE=desktop), bound to 127.0.0.1
-  3. the built holographic UI from the same origin, so every relative /api call keeps working
-
-Development run (no Windows needed):
-  python desktop/core/jarvis_core.py --port 8790 --data-dir /tmp/jarvis-desktop \\
-      --mongod "$(which mongod)" --frontend frontend/dist
+Starts the FastAPI backend and built UI on loopback with a per-user SQLite database.
+Development: python desktop/core/jarvis_core.py --port 8790 --data-dir /tmp/jarvis-desktop --frontend frontend/dist
 """
 
 import argparse
 import logging
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from logging.handlers import RotatingFileHandler
@@ -32,9 +28,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--port", type=int, default=8790, help="HTTP port on 127.0.0.1 (the app picks a free one)")
     p.add_argument("--data-dir", type=Path, required=True)
     p.add_argument("--frontend", type=Path, required=True, help="built UI folder (frontend/dist)")
-    p.add_argument("--mongod", type=Path, help="bundled mongod executable")
-    p.add_argument("--mongo-url", help="use an already running MongoDB instead of starting mongod")
-    p.add_argument("--cache-gb", default="0.25", help="MongoDB WiredTiger cache (0.25 = light, low-end friendly)")
     p.add_argument("--parent-pid", type=int, help="exit when this process (the desktop app) disappears")
     p.add_argument("--watch-stdin", action="store_true", help="'shutdown' line or closed stdin stops the core")
     return p.parse_args(argv)
@@ -50,44 +43,83 @@ def setup_logging(logs: Path) -> None:
         root.addHandler(logging.StreamHandler())
 
 
+def ensure_encryption_key(data: Path) -> str:
+    from cryptography.fernet import Fernet, InvalidToken
+
+    config = data / "config"
+    config.mkdir(parents=True, exist_ok=True)
+    key_file = config / "secrets.key"
+    configured_key = os.environ.get("SETTINGS_ENCRYPTION_KEY")
+    if configured_key is not None and configured_key != configured_key.strip():
+        raise ValueError("SETTINGS_ENCRYPTION_KEY basinda veya sonunda bosluk iceriyor")
+
+    encrypted_values = []
+    database = data / "db" / "jarvis.sqlite3"
+    if database.exists():
+        try:
+            with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True) as connection:
+                tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                for table, column in (("ai_providers", "api_key_enc"), ("voice_providers", "api_key_enc"),
+                                      ("hub_connections", "creds_enc"), ("hub_connections", "webhook_token_enc")):
+                    if table in tables:
+                        columns = {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')}
+                        if column not in columns:
+                            raise sqlite3.DatabaseError(f"Eksik sutun: {table}.{column}")
+                        encrypted_values.extend(row[0] for row in connection.execute(
+                            f'SELECT "{column}" FROM "{table}" WHERE "{column}" IS NOT NULL AND "{column}" != ?', ("",)))
+        except sqlite3.Error as error:
+            raise RuntimeError("Sifreli veriler dogrulanamadi; veritabani kontrol edilmeli") from error
+
+    def validate(key: str) -> None:
+        try:
+            box = Fernet(key.encode("ascii"))
+            for value in encrypted_values:
+                box.decrypt(value.encode("ascii") if isinstance(value, str) else value)
+        except (ValueError, TypeError, UnicodeError, InvalidToken) as error:
+            raise ValueError("Sifreleme anahtari gecersiz veya mevcut sifreli verilerle uyumsuz") from error
+
+    if configured_key is not None:
+        validate(configured_key)
+    if key_file.exists():
+        try:
+            key = key_file.read_text(encoding="ascii").strip()
+        except (UnicodeDecodeError, OSError) as error:
+            raise ValueError("Sifreleme anahtar dosyasi okunamiyor veya bozuk") from error
+        validate(key)
+        if configured_key is not None and configured_key != key:
+            raise ValueError("SETTINGS_ENCRYPTION_KEY kayitli anahtarla eslesmiyor")
+        return key
+    if configured_key is None and encrypted_values:
+        raise ValueError("Sifreli veriler var; orijinal SETTINGS_ENCRYPTION_KEY veya secrets.key gerekli")
+
+    key = configured_key if configured_key is not None else Fernet.generate_key().decode("ascii")
+    validate(key)
+    descriptor, temporary = tempfile.mkstemp(prefix=".secrets-", dir=config)
+    try:
+        with os.fdopen(descriptor, "w", encoding="ascii") as output:
+            output.write(key)
+            output.flush()
+            os.fsync(output.fileno())
+        try:
+            os.link(temporary, key_file)
+        except FileExistsError:
+            try:
+                existing_key = key_file.read_text(encoding="ascii").strip()
+            except (UnicodeDecodeError, OSError) as error:
+                raise ValueError("Sifreleme anahtar dosyasi okunamiyor veya bozuk") from error
+            validate(existing_key)
+            if configured_key is not None and configured_key != existing_key:
+                raise ValueError("SETTINGS_ENCRYPTION_KEY kayitli anahtarla eslesmiyor")
+            key = existing_key
+    finally:
+        os.unlink(temporary)
+    return key
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
-
-
-# ---------- Windows process hygiene ----------
-def kill_on_close_job(proc: subprocess.Popen):
-    """Windows: put mongod in a job object that dies with this process, so it can never be orphaned."""
-    if os.name != "nt":
-        return None
-    import ctypes
-    from ctypes import wintypes
-
-    class BASIC(ctypes.Structure):
-        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
-                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
-
-    class IO(ctypes.Structure):
-        _fields_ = [(n, ctypes.c_uint64) for n in ("Read", "Write", "Other", "ReadBytes", "WriteBytes", "OtherBytes")]
-
-    class EXTENDED(ctypes.Structure):
-        _fields_ = [("BasicLimitInformation", BASIC), ("IoInfo", IO), ("ProcessMemoryLimit", ctypes.c_size_t),
-                    ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
-
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateJobObjectW.restype = wintypes.HANDLE
-    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-    job = k32.CreateJobObjectW(None, None)
-    info = EXTENDED()
-    info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))  # JobObjectExtendedLimitInformation
-    k32.AssignProcessToJobObject(job, int(proc._handle))  # type: ignore[attr-defined]
-    return job  # keep the handle alive for the lifetime of the core
 
 
 def parent_alive(pid: int) -> bool:
@@ -109,70 +141,32 @@ def parent_alive(pid: int) -> bool:
         return False
 
 
-# ---------- MongoDB ----------
-def start_mongod(mongod: Path, data: Path, cache_gb: str) -> tuple[subprocess.Popen, str]:
-    if not mongod or not mongod.is_file():
-        raise SystemExit(f"mongod bulunamadı: {mongod}")
-    port = free_port()
-    cmd = [str(mongod), "--dbpath", str(data / "db"), "--bind_ip", "127.0.0.1", "--port", str(port),
-           "--wiredTigerCacheSizeGB", cache_gb, "--logpath", str(data / "logs" / "mongod.log"), "--logappend", "--quiet"]
-    # own session/no console: Ctrl+C or a group signal reaches the core first, which then stops mongod in order
-    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0, start_new_session=os.name != "nt")
-    log.info("mongod başlatıldı (pid %s, port %s)", proc.pid, port)
-    return proc, f"mongodb://127.0.0.1:{port}/?serverSelectionTimeoutMS=5000"
-
-
-def wait_for_mongo(url: str, proc: subprocess.Popen | None, timeout: float = 60) -> None:
-    from pymongo import MongoClient
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if proc is not None and proc.poll() is not None:
-            raise SystemExit(f"mongod kapandı (kod {proc.returncode}); ayrıntı: logs/mongod.log")
-        try:
-            MongoClient(url, serverSelectionTimeoutMS=500).admin.command("ping")
-            return
-        except Exception:  # noqa: BLE001 - not up yet
-            time.sleep(0.3)
-    raise SystemExit("MongoDB zamanında hazır olmadı")
-
-
-def stop_mongod(proc: subprocess.Popen | None, url: str) -> None:
-    if proc is None or proc.poll() is not None:
-        return
-    from pymongo import MongoClient
-    try:
-        MongoClient(url, serverSelectionTimeoutMS=2000).admin.command("shutdown")  # clean flush to disk
-    except Exception:  # noqa: BLE001 - the connection drops while mongod shuts down
-        pass
-    try:
-        proc.wait(timeout=15)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-    log.info("mongod durduruldu")
-
-
 # ---------- main ----------
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     data = args.data_dir.resolve()
-    for sub in ("db", "logs", "backups"):
+    for sub in ("db", "logs", "backups", "config"):
         (data / sub).mkdir(parents=True, exist_ok=True)
     setup_logging(data / "logs")
-
-    mongod_proc = None
-    if args.mongo_url:
-        mongo_url = args.mongo_url
-    else:
-        mongod_proc, mongo_url = start_mongod(args.mongod, data, args.cache_gb)
-    _job = kill_on_close_job(mongod_proc) if mongod_proc else None  # noqa: F841 - must stay referenced
+    if not FROZEN and "SETTINGS_ENCRYPTION_KEY" not in os.environ and not (data / "config" / "secrets.key").exists():
+        from dotenv import dotenv_values
+        legacy_key = dotenv_values(SOURCE_BACKEND / ".env").get("SETTINGS_ENCRYPTION_KEY")
+        if legacy_key is not None:
+            os.environ["SETTINGS_ENCRYPTION_KEY"] = legacy_key
     try:
-        wait_for_mongo(mongo_url, mongod_proc)
+        encryption_key = ensure_encryption_key(data)
+    except Exception:
+        log.exception("Masaustu sifreleme anahtari hazirlanamadi")
+        raise
+
+    try:
         origin = f"http://127.0.0.1:{args.port}"
-        # Set before the backend is imported: lib/db.py reads them at import, load_dotenv never overrides them.
+        # Set before the backend is imported; load_dotenv never overrides these runtime values.
         os.environ.update({
             "JARVIS_MODE": "desktop", "JARVIS_TRUST_PROXY": "false", "JARVIS_DATA_DIR": str(data),
-            "MONGO_URL": mongo_url, "DB_NAME": "jarvis", "CORS_ORIGINS": f"{origin},http://localhost:{args.port}",
+            "JARVIS_SQLITE_PATH": str(data / "db" / "jarvis.sqlite3"),
+            "SETTINGS_ENCRYPTION_KEY": encryption_key,
+            "CORS_ORIGINS": f"{origin},http://localhost:{args.port}",
             "ADMIN_USERNAME": "", "ADMIN_PASSWORD": "",  # desktop never seeds an admin: first-run setup screen does
         })
         if not FROZEN:
@@ -207,8 +201,11 @@ def main(argv: list[str] | None = None) -> None:
 
         log.info("JARVIS çekirdeği hazırlanıyor: %s", origin)
         server.run()
+    except Exception:
+        log.exception("Masaustu cekirdek baslatilamadi")
+        raise
     finally:
-        stop_mongod(mongod_proc, mongo_url)
+        log.info("SQLite çekirdeği durduruldu")
 
 
 if __name__ == "__main__":

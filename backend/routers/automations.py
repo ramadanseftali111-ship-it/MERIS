@@ -5,11 +5,11 @@ import hmac
 import os
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pymongo.errors import DuplicateKeyError
 
 from lib.audit import record
 from lib.automation import create_task_for, next_run, run_due, run_due_safely
-from lib.db import db
+from lib.auth_store import get_auth_repository
+from lib.data_sqlite import AutomationSQLiteRepository
 from lib.security import require_user
 from models.core import utcnow
 from models.settings import Automation, AutomationCreate, AutomationEnabledUpdate, AutomationRun
@@ -19,7 +19,7 @@ cron_router = APIRouter(prefix="/cron", tags=["cron"])
 
 
 async def _load(automation_id: str) -> Automation:
-    doc = await db.automations.find_one({"id": automation_id}, {"_id": 0})
+    doc = AutomationSQLiteRepository(get_auth_repository().runtime).get(automation_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Otomasyon bulunamadı")
     return Automation(**doc)
@@ -45,18 +45,20 @@ async def _load_owned(automation_id: str, user: dict) -> Automation:
 @router.get("", response_model=list[Automation])
 async def list_automations() -> list[Automation]:
     await run_due()
-    return [Automation(**d) for d in await db.automations.find({}, {"_id": 0}).sort("created_at", 1).to_list(200)]
+    docs = AutomationSQLiteRepository(get_auth_repository().runtime).list()
+    return [Automation(**d) for d in docs]
 
 
 @router.get("/runs", response_model=list[AutomationRun])
 async def list_runs(limit: int = Query(default=30, ge=1, le=200)) -> list[AutomationRun]:
-    return [AutomationRun(**d) for d in await db.automation_runs.find({}, {"_id": 0}).sort("run_at", -1).to_list(limit)]
+    docs = AutomationSQLiteRepository(get_auth_repository().runtime).list_runs(limit)
+    return [AutomationRun(**d) for d in docs]
 
 
 @router.post("", response_model=Automation, status_code=201)
 async def create_automation(body: AutomationCreate, user: dict = Depends(require_user)) -> Automation:
     a = _schedule(Automation(**body.model_dump(), created_by=user["username"]))
-    await db.automations.insert_one(a.model_dump())
+    AutomationSQLiteRepository(get_auth_repository().runtime).create(a.model_dump(mode="json"))
     await record(actor=user["username"], event="automation.created", entity_type="automation", entity_id=a.id,
                  summary=f"Otomasyon oluşturuldu: {a.title}", details={"schedule": a.schedule_type, "time": a.time})
     return a
@@ -66,7 +68,7 @@ async def create_automation(body: AutomationCreate, user: dict = Depends(require
 async def replace_automation(automation_id: str, body: AutomationCreate, user: dict = Depends(require_user)) -> Automation:
     old = await _load_owned(automation_id, user)
     a = _schedule(Automation(**{**old.model_dump(), **body.model_dump(), "updated_at": utcnow()}))
-    await db.automations.replace_one({"id": automation_id}, a.model_dump())
+    AutomationSQLiteRepository(get_auth_repository().runtime).replace(a.model_dump(mode="json"))
     await record(actor=user["username"], event="automation.updated", entity_type="automation", entity_id=a.id,
                  summary=f"Otomasyon güncellendi: {a.title}")
     return a
@@ -77,7 +79,7 @@ async def set_enabled(automation_id: str, body: AutomationEnabledUpdate, user: d
     a = await _load_owned(automation_id, user)
     a.enabled = body.enabled
     a = _schedule(a)
-    await db.automations.update_one({"id": automation_id}, {"$set": {"enabled": a.enabled, "next_run_at": a.next_run_at, "updated_at": utcnow()}})
+    AutomationSQLiteRepository(get_auth_repository().runtime).set_enabled(automation_id, a.enabled, a.next_run_at.isoformat(timespec="seconds") if a.next_run_at else None, utcnow())
     await record(actor=user["username"], event="automation.enabled" if a.enabled else "automation.disabled",
                  entity_type="automation", entity_id=a.id, summary=f"Otomasyon {'açıldı' if a.enabled else 'durduruldu'}: {a.title}")
     return await _load(automation_id)
@@ -87,7 +89,7 @@ async def set_enabled(automation_id: str, body: AutomationEnabledUpdate, user: d
 async def run_now(automation_id: str, user: dict = Depends(require_user)) -> AutomationRun:
     a = await _load_owned(automation_id, user)
     run = await create_task_for(a, "manual")
-    await db.automations.update_one({"id": a.id}, {"$set": {"last_run_at": run.run_at}, "$inc": {"run_count": 1}})
+    AutomationSQLiteRepository(get_auth_repository().runtime).touch_run(a.id, run.run_at)
     await record(actor=user["username"], event="automation.run_manual", entity_type="automation", entity_id=a.id,
                  summary=f"Otomasyon elle çalıştırıldı: {a.title}")
     return run
@@ -96,7 +98,7 @@ async def run_now(automation_id: str, user: dict = Depends(require_user)) -> Aut
 @router.delete("/{automation_id}", status_code=204)
 async def delete_automation(automation_id: str, user: dict = Depends(require_user)) -> None:
     a = await _load_owned(automation_id, user)
-    await db.automations.delete_one({"id": automation_id})
+    AutomationSQLiteRepository(get_auth_repository().runtime).delete(automation_id)
     await record(actor=user["username"], event="automation.deleted", entity_type="automation", entity_id=a.id,
                  summary=f"Otomasyon silindi: {a.title}")
 
@@ -118,7 +120,8 @@ async def cron_automations(request: Request) -> dict:
     run_id = request.headers.get("x-webhook-id") or (envelope or {}).get("run_id") or ""
     if run_id:
         try:
-            await db.cron_runs.insert_one({"run_id": run_id, "at": utcnow()})
+            if not AutomationSQLiteRepository(get_auth_repository().runtime).note_cron(run_id, utcnow()):
+                return {"accepted": True, "duplicate": True}
         except DuplicateKeyError:
             return {"accepted": True, "duplicate": True}
     asyncio.create_task(run_due_safely())
@@ -130,5 +133,5 @@ from lib.capabilities import capability  # noqa: E402
 
 @capability("automations", "Zamanlanmış otomasyonlar", "Görevler", "Belirli saatlerde kendiliğinden görev oluşturma", module="automations")
 async def _cap_auto(user: dict) -> tuple[str, str]:
-    n = await db.automations.count_documents({"enabled": True})
+    n = AutomationSQLiteRepository(get_auth_repository().runtime).count_enabled()
     return "active", f"{n} etkin otomasyon"

@@ -3,7 +3,8 @@
 from contextvars import ContextVar
 from typing import Any
 
-from lib.db import db
+from lib.audit_sqlite import AuditSQLiteRepository
+from lib.auth_store import get_auth_repository
 from models.core import AuditEvent
 
 # Set by the auth dependency for each request; "dashboard" placeholders are attributed to the signed-in user.
@@ -29,5 +30,5 @@ async def record(
         summary=summary,
         details=details or {},
     )
-    await db.audit_events.insert_one(entry.model_dump())
+    AuditSQLiteRepository(get_auth_repository().runtime).append(entry.model_dump(mode="json"))
     return entry

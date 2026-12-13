@@ -15,11 +15,10 @@ import json
 import logging
 import time
 from datetime import timedelta
-from pymongo import ReturnDocument
-from pymongo.errors import DuplicateKeyError
 
 from lib.audit import record
-from lib.db import db
+from lib.auth_store import get_auth_repository
+from lib.hub_sqlite import HubSQLiteRepository
 from lib.hub import connectors as cx
 from lib.hub import netguard as ng
 from lib.hub.catalog import AGENTS, BY_SLUG, DESKTOP_ONLY, URL_FIELDS, admin_only, default_instructions, op_def
@@ -45,9 +44,10 @@ class HubError(Exception):
 async def log(event: str, message: str, *, agent: str = "", platform: str = "", task_id: str | None = None, level: str = "info", sensitive: bool = False) -> None:
     """sensitive=True → message may contain customer/PC data; operators only see a placeholder."""
     entry = {**ActivityEntry(agent_slug=agent, platform_slug=platform or agent, task_id=task_id, level=level, event=event, message=message[:600]).model_dump(), "sensitive": sensitive}
-    await db.hub_activity.insert_one(dict(entry))
+    hub = HubSQLiteRepository(get_auth_repository().runtime)
+    hub.append_activity("hub_activity", {**entry, "at": entry.get("at", utcnow()), "sensitive": sensitive})
     if level == "error":
-        await db.hub_errors.insert_one(dict(entry))
+        hub.append_activity("hub_errors", {**entry, "at": entry.get("at", utcnow()), "sensitive": sensitive})
 
 
 # ---------- credential vault ----------
@@ -62,12 +62,13 @@ def unseal(token: str | None) -> dict[str, str]:
 
 # ---------- connection manager ----------
 async def get_conn(slug: str) -> dict:
-    return await db.hub_connections.find_one({"platform_slug": slug}, {"_id": 0}) or {"platform_slug": slug, "status": "test_mode", "config": {}, "secret_masks": {}}
+    return HubSQLiteRepository(get_auth_repository().runtime).get_connection(slug) or {"platform_slug": slug, "status": "test_mode", "config": {}, "secret_masks": {}}
 
 
 async def desktop_online() -> list[dict]:
     from routers.agents import online_cutoff
-    return await db.agents.find({"hub_last_poll_at": {"$gte": online_cutoff()}, "revoked": {"$ne": True}}, {"_id": 0, "token_hash": 0}).to_list(20)
+    from lib.agents_sqlite import AgentsSQLiteRepository
+    return AgentsSQLiteRepository(get_auth_repository().runtime).list_hub_online(online_cutoff())
 
 
 async def conn_state(slug: str) -> tuple[str, str]:
@@ -107,7 +108,7 @@ async def save_connection(slug: str, values: dict[str, str], clear: list[str], b
            "status": "configured" if (cfg or sec) else "test_mode", "last_error": "", "status_note": "Bilgiler kaydedildi; bağlantıyı test edin"}
     if browser_allowed is not None:
         upd["browser_allowed"] = browser_allowed
-    await db.hub_connections.update_one({"platform_slug": slug}, {"$set": upd, "$setOnInsert": {"created_at": utcnow()}}, upsert=True)
+    HubSQLiteRepository(get_auth_repository().runtime).upsert_connection(slug, upd)
     await record(actor=actor, event="hub.connection_saved", entity_type="hub_connection", entity_id=slug,
                  summary=f"{p['name']} bağlantı bilgileri kaydedildi", details={"fields": sorted([*cfg.keys(), *[f"{k} (gizli)" for k in sec]]), "cleared": clear})
     await log("connection.saved", f"{p['name']} bağlantı bilgileri güncellendi (gizli değerler şifreli kasada)", platform=slug)
@@ -138,18 +139,18 @@ async def test_connection(slug: str, actor: str) -> tuple[bool, str, str, list[s
             msg = str(exc)
         except Exception as exc:  # unexpected payload shapes must not leak secrets
             msg = cx.scrub(f"Beklenmeyen hata: {type(exc).__name__}: {str(exc)[:160]}", *sec.values())
-    await db.hub_connections.update_one({"platform_slug": slug}, {"$set": {"platform_slug": slug, "status": status, "last_error": "" if status == "connected" else msg,
-                                                                        "status_note": msg, "granted_scopes": scopes, "last_tested_at": utcnow(), "method": method}}, upsert=True)
+    hub = HubSQLiteRepository(get_auth_repository().runtime)
+    hub.upsert_connection(slug, {"platform_slug": slug, "status": status, "last_error": "" if status == "connected" else msg,
+                                 "status_note": msg, "granted_scopes": scopes, "last_tested_at": utcnow(), "method": method})
     await log("connection.tested", f"{p['name']} bağlantı testi: {msg}", platform=slug, level="info" if status == "connected" else "warn" if status in ("configured", "test_mode") else "error")
     await record(actor=actor, event="hub.connection_tested", entity_type="hub_connection", entity_id=slug, summary=f"{p['name']} bağlantı testi: {status}")
     return status == "connected", status, msg, scopes, method
 
 
 async def disconnect(slug: str, actor: str) -> None:
-    await db.hub_connections.delete_one({"platform_slug": slug})
-    await db.hub_tasks.update_many({"agent_slug": slug, "status": {"$in": ["queued", "awaiting_approval"]}},
-                                   {"$set": {"status": "cancelled", "error": "Bağlantı kesildi", "finished_at": utcnow()}, "$unset": {"active_key": ""}})
-    await db.hub_approvals.update_many({"agent_slug": slug, "status": "pending"}, {"$set": {"status": "rejected", "note": "Bağlantı kesildi", "decided_at": utcnow()}})
+    hub = HubSQLiteRepository(get_auth_repository().runtime)
+    hub.delete_connection(slug)
+    hub.cancel_active_tasks(slug, utcnow())
     await record(actor=actor, event="hub.connection_removed", entity_type="hub_connection", entity_id=slug, summary=f"{BY_SLUG[slug]['name']} bağlantısı kesildi, kimlik bilgileri silindi")
     await log("connection.removed", "Bağlantı kesildi; şifreli kimlik bilgileri silindi, bekleyen görevler iptal edildi", platform=slug, level="warn")
 
@@ -160,19 +161,19 @@ def _default_permissions(slug: str) -> dict[str, bool]:
 
 
 async def ensure_agents() -> None:
+    hub = HubSQLiteRepository(get_auth_repository().runtime)
     for slug, a in AGENTS.items():
-        await db.hub_agents.update_one({"slug": slug}, {"$setOnInsert": {
-            "slug": slug, "enabled": True, "state": "idle", "instructions": default_instructions(slug), "permissions": _default_permissions(slug),
-            "schedule": AgentSchedule().model_dump(), "stats": AgentStats().model_dump(), "created_at": utcnow()}}, upsert=True)
+        hub.ensure_hub_agent(slug, {"name": a.get("name", slug), "enabled": True, "state": "idle", "instructions": default_instructions(slug), "permissions": _default_permissions(slug), "schedule": AgentSchedule().model_dump(), "stats": AgentStats().model_dump(), "created_at": utcnow()})
 
 
 async def get_agent(slug: str) -> dict:
     if slug not in AGENTS:
         raise HubError("Böyle bir uzman ajan yok", 404)
-    doc = await db.hub_agents.find_one({"slug": slug}, {"_id": 0})
+    repository = HubSQLiteRepository(get_auth_repository().runtime)
+    doc = repository.get_hub_agent(slug)
     if not doc:
         await ensure_agents()
-        doc = await db.hub_agents.find_one({"slug": slug}, {"_id": 0})
+        doc = repository.get_hub_agent(slug)
     return doc
 
 
@@ -253,19 +254,17 @@ async def enqueue(slug: str, op: str, inp: dict | None = None, *, origin: str = 
     task = HubTask(agent_slug=slug, op=op, op_name=d.name, input=inp, origin=origin, created_by=actor, parent_id=parent_id, run_id=run_id,
                    requires_approval=d.approval, status="awaiting_approval" if d.approval else "queued", data_mode="internal" if BY_SLUG[slug]["live_support"] == "internal" else "live")
     task.environment = env
-    doc = {**task.model_dump(), "active_key": _active_key(slug, op, inp)}
-    try:
-        await db.hub_tasks.insert_one(doc)
-    except DuplicateKeyError:
-        existing = await db.hub_tasks.find_one({"active_key": doc["active_key"]}, {"_id": 0})
-        await log("task.deduplicated", f"Aynı görev zaten {existing['status']} durumunda; ikinci kez çalıştırılmadı", agent=slug, task_id=existing["id"], level="warn")
-        return HubTask(**existing), True
+    ap = None
     if d.approval:
         ap = Approval(task_id=task.id, agent_slug=slug, op=op, title=f"{AGENTS[slug]['name']}: {d.name}", summary=preview or json.dumps(inp, ensure_ascii=False)[:400],
                       risk=d.risk, payload=inp, data_mode=task.data_mode, expires_at=utcnow() + APPROVAL_TTL)
-        await db.hub_approvals.insert_one(ap.model_dump())
-        await db.hub_tasks.update_one({"id": task.id}, {"$set": {"approval_id": ap.id}})
         task.approval_id = ap.id
+    doc = {**task.model_dump(), "active_key": _active_key(slug, op, inp)}
+    existing = HubSQLiteRepository(get_auth_repository().runtime).enqueue_task(doc, ap.model_dump() if ap else None)
+    if existing is not None:
+        await log("task.deduplicated", f"Aynı görev zaten {existing['status']} durumunda; ikinci kez çalıştırılmadı", agent=slug, task_id=existing["id"], level="warn")
+        return HubTask(**existing), True
+    if ap:
         await log("approval.requested", f"Onay bekliyor: {d.name} — {ap.summary[:160]}", agent=slug, task_id=task.id, level="warn", sensitive=True)
     else:
         await log("task.queued", f"Görev kuyruğa alındı: {d.name} ({'Windows ajanı' if env == 'desktop' else 'bulut'})", agent=slug, task_id=task.id)
@@ -273,17 +272,12 @@ async def enqueue(slug: str, op: str, inp: dict | None = None, *, origin: str = 
 
 
 async def decide(approval_id: str, decision: str, note: str, actor: str) -> Approval:
-    ap = await db.hub_approvals.find_one_and_update({"id": approval_id, "status": "pending", "expires_at": {"$gt": utcnow()}},
-                                                    {"$set": {"status": decision, "decided_by": actor, "decided_at": utcnow(), "note": note}}, return_document=ReturnDocument.AFTER)
-    if not ap:
-        cur = await db.hub_approvals.find_one({"id": approval_id}, {"_id": 0})
-        if not cur:
+    outcome, ap = HubSQLiteRepository(get_auth_repository().runtime).decide_approval(
+        approval_id, decision, actor, note, utcnow())
+    if outcome != "decided":
+        if outcome == "missing":
             raise HubError("Onay kaydı bulunamadı", 404)
         raise HubError("Bu onay zaten sonuçlandı veya süresi doldu", 409)
-    if decision == "approved":
-        await db.hub_tasks.update_one({"id": ap["task_id"], "status": "awaiting_approval"}, {"$set": {"status": "queued", "approved": True}})
-    else:
-        await db.hub_tasks.update_one({"id": ap["task_id"]}, {"$set": {"status": "rejected", "error": note or "Kullanıcı reddetti", "finished_at": utcnow()}, "$unset": {"active_key": ""}})
     await record(actor=actor, event=f"hub.approval_{decision}", entity_type="hub_approval", entity_id=approval_id, summary=f"{ap['title']} → {decision}", details={"risk": ap["risk"]})
     await log(f"approval.{decision}", f"{ap['title']}: {'onaylandı' if decision == 'approved' else 'reddedildi'} ({actor})", agent=ap["agent_slug"], task_id=ap["task_id"],
               level="info" if decision == "approved" else "warn")
@@ -291,29 +285,30 @@ async def decide(approval_id: str, decision: str, note: str, actor: str) -> Appr
 
 
 async def expire_approvals() -> None:
-    async for ap in db.hub_approvals.find({"status": "pending", "expires_at": {"$lte": utcnow()}}, {"_id": 0}):
-        await db.hub_approvals.update_one({"id": ap["id"]}, {"$set": {"status": "expired"}})
-        await db.hub_tasks.update_one({"id": ap["task_id"]}, {"$set": {"status": "cancelled", "error": "Onay süresi doldu", "finished_at": utcnow()}, "$unset": {"active_key": ""}})
+    HubSQLiteRepository(get_auth_repository().runtime).expire_approvals(utcnow())
 
 
 # ---------- agent memory ----------
 async def remember(slug: str, content: str, kind: str = "result", task_id: str | None = None) -> None:
     from models.hub import AgentMemoryEntry
-    await db.hub_agent_memory.insert_one(AgentMemoryEntry(agent_slug=slug, kind=kind, content=content[:800], task_id=task_id).model_dump())
+    entry = AgentMemoryEntry(agent_slug=slug, kind=kind, content=content[:800], task_id=task_id)
+    HubSQLiteRepository(get_auth_repository().runtime).append_agent_memory(entry.model_dump())
 
 
 async def recent_memory(slug: str, n: int = 8) -> list[str]:
-    return [m["content"] for m in await db.hub_agent_memory.find({"agent_slug": slug}, {"_id": 0, "content": 1}).sort("created_at", -1).to_list(n)]
+    return [m["content"] for m in HubSQLiteRepository(get_auth_repository().runtime).recent_agent_memory(slug, n)]
 
 
 # ---------- handoffs ----------
 async def note_handoff(frm: str, to: str, kind: str, summary: str, task_id: str | None, child: str | None = None) -> None:
-    await db.hub_messages.insert_one(HandoffEntry(from_agent=frm, to_agent=to, kind=kind, task_id=task_id, child_task_id=child, summary=summary[:400]).model_dump())
+    entry = HandoffEntry(from_agent=frm, to_agent=to, kind=kind, task_id=task_id, child_task_id=child, summary=summary[:400]).model_dump()
+    HubSQLiteRepository(get_auth_repository().runtime).append_message(entry)
 
 
 # ---------- execution ----------
 async def _progress(task_id: str, pct: int, note: str) -> None:
-    await db.hub_tasks.update_one({"id": task_id}, {"$set": {"progress": max(0, min(100, pct)), "progress_note": note[:200]}})
+    HubSQLiteRepository(get_auth_repository().runtime).update_task(
+        task_id, {"progress": max(0, min(100, pct)), "progress_note": note[:200]})
 
 
 async def finish(task: dict, *, result: dict | None = None, error: str = "", status: str | None = None, method: str = "") -> None:
@@ -322,19 +317,8 @@ async def finish(task: dict, *, result: dict | None = None, error: str = "", sta
     started = started.replace(tzinfo=now.tzinfo) if started.tzinfo is None else started
     ms = int((now - started).total_seconds() * 1000)
     final = status or ("failed" if error else "succeeded")
-    await db.hub_tasks.update_one({"id": task["id"]}, {"$set": {"status": final, "result": result, "error": error[:600], "finished_at": now, "duration_ms": ms,
-                                                               "progress": 100 if final == "succeeded" else task.get("progress", 0), "method": method or task.get("method", "")},
-                                                      "$unset": {"active_key": ""}})
     slug = task["agent_slug"]
-    agent = await get_agent(slug)
-    st = agent.get("stats", {})
-    total, ok_n = st.get("tasks_total", 0) + 1, st.get("succeeded", 0) + (final == "succeeded")
-    avg = int(((st.get("avg_ms", 0) * (total - 1)) + ms) / total)
-    state = "error" if final == "failed" else "idle"
-    if agent.get("state") == "stopped":
-        state = "stopped"
-    await db.hub_agents.update_one({"slug": slug}, {"$set": {"stats": {"tasks_total": total, "succeeded": ok_n, "failed": st.get("failed", 0) + (final == "failed"), "avg_ms": avg,
-                                                                      "last_run_at": now, "last_error": error[:300] if error else st.get("last_error", "")}, "state": state}})
+    HubSQLiteRepository(get_auth_repository().runtime).finish_task(task, final, result, error, method, now, ms)
     if final == "succeeded" and result:
         await remember(slug, result.get("summary", ""), task_id=task["id"])
         d = op_def(slug, task["op"])
@@ -346,7 +330,7 @@ async def finish(task: dict, *, result: dict | None = None, error: str = "", sta
 async def run_task(task: dict) -> None:
     from lib.hub.handlers import Ctx, execute
     slug = task["agent_slug"]
-    await db.hub_agents.update_one({"slug": slug, "state": {"$ne": "stopped"}}, {"$set": {"state": "running"}})
+    HubSQLiteRepository(get_auth_repository().runtime).set_agent_running(slug)
     ctx = Ctx(task)
     try:
         await ctx.load()
@@ -355,7 +339,7 @@ async def run_task(task: dict) -> None:
             return
         await finish(task, result=result, method=ctx.method)
     except cx.NeedsUser as exc:
-        await db.hub_connections.update_one({"platform_slug": slug}, {"$set": {"status_note": str(exc)}})
+        HubSQLiteRepository(get_auth_repository().runtime).set_connection_status_note(slug, str(exc))
         await log("task.needs_user", str(exc), agent=slug, task_id=task["id"], level="warn")
         await finish(task, error=f"Kullanıcı yardımı gerekiyor: {exc}", method=ctx.method)
     except asyncio.TimeoutError:
@@ -368,21 +352,12 @@ async def run_task(task: dict) -> None:
 
 
 async def _claim() -> dict | None:
-    stopped = [a["slug"] for a in await db.hub_agents.find({"$or": [{"state": "stopped"}, {"enabled": False}]}, {"slug": 1}).to_list(100)]
-    return await db.hub_tasks.find_one_and_update(
-        {"status": "queued", "environment": "cloud", "agent_slug": {"$nin": stopped}},
-        {"$set": {"status": "running", "started_at": utcnow(), "progress": 5, "progress_note": "Başladı"}, "$inc": {"attempts": 1}},
-        sort=[("created_at", 1)], projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    return HubSQLiteRepository(get_auth_repository().runtime).claim_cloud_task(utcnow())
 
 
 async def schedule_tick() -> None:
     now = utcnow()
-    for a in await db.hub_agents.find({"schedule.enabled": True, "enabled": True, "state": {"$ne": "stopped"},
-                                       "$or": [{"schedule.next_run_at": None}, {"schedule.next_run_at": {"$lte": now}}]}, {"_id": 0}).to_list(100):
-        nxt = now + timedelta(minutes=a["schedule"].get("every_minutes", 60))
-        claimed = await db.hub_agents.update_one({"slug": a["slug"], "schedule.next_run_at": a["schedule"].get("next_run_at")}, {"$set": {"schedule.next_run_at": nxt}})
-        if not claimed.modified_count:
-            continue
+    for a in HubSQLiteRepository(get_auth_repository().runtime).claim_due_schedules(now):
         for op in a["schedule"].get("ops", []):
             d = op_def(a["slug"], op)
             if not d or d.approval:
@@ -395,12 +370,11 @@ async def schedule_tick() -> None:
 
 async def recover() -> None:
     """After a restart, cloud tasks left 'running' are retried once more (max 3 attempts) instead of hanging."""
-    async for t in db.hub_tasks.find({"status": "running", "environment": "cloud"}, {"_id": 0}):
-        if t.get("attempts", 0) >= 3:
-            await finish(t, error="Sunucu yeniden başladı; 3 denemede tamamlanamadı")
-        else:
-            await db.hub_tasks.update_one({"id": t["id"]}, {"$set": {"status": "queued", "progress_note": "Yeniden kuyruğa alındı (sunucu yeniden başladı)"}})
-    await db.hub_agents.update_many({"state": "running"}, {"$set": {"state": "idle"}})
+    failures = HubSQLiteRepository(get_auth_repository().runtime).recover_cloud_tasks(utcnow())
+    for task in failures:
+        error = "Sunucu yeniden başladı; 3 denemede tamamlanamadı"
+        await log("task.failed", f"{task.get('op_name') or task['op']} başarısız: {error}",
+                  agent=task["agent_slug"], task_id=task["id"], level="error")
 
 
 async def worker_loop() -> None:
@@ -442,9 +416,10 @@ def worker_heartbeat():
 async def wait_for(task_ids: list[str], seconds: int) -> list[dict]:
     deadline = time.monotonic() + seconds
     while True:
-        docs = await db.hub_tasks.find({"id": {"$in": task_ids}}, {"_id": 0, "active_key": 0}).to_list(50)
+        hub = HubSQLiteRepository(get_auth_repository().runtime)
+        docs = hub.wait_for_tasks(task_ids, seconds)
         # children spawned by these tasks (handoffs) are part of the same job
-        kids = await db.hub_tasks.find({"parent_id": {"$in": task_ids}}, {"_id": 0, "active_key": 0}).to_list(50)
+        kids = hub.wait_for_children(task_ids)
         pending = [d for d in [*docs, *kids] if d["status"] in ("queued", "running")]
         if not pending or time.monotonic() > deadline:
             return [*docs, *[k for k in kids if k["id"] not in task_ids]]

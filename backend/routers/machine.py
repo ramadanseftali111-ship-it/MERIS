@@ -15,7 +15,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 
-from lib.db import db
 from lib.llm import emergent_key
 from lib.security import require_admin, require_user
 from lib.settings_store import get_user
@@ -190,13 +189,19 @@ def _disks() -> list[DiskInfo]:
 @router.get("/machine/storage", response_model=StorageInfo, dependencies=[Depends(require_admin)])
 async def storage() -> StorageInfo:
     disks = await run_in_threadpool(_disks)
-    stats = await db.command("dbStats")
-    apk = await db.apks.aggregate([{"$group": {"_id": None, "n": {"$sum": 1}, "bytes": {"$sum": "$size"}}}]).to_list(1)
+    from lib.apk_sqlite import APKSQLiteRepository
+    from lib.auth_store import get_auth_repository
+    from lib.core_sqlite import ChatSQLiteRepository
+    from lib.data_sqlite import MemorySQLiteRepository
+    apk_repo = APKSQLiteRepository(get_auth_repository().runtime)
+    apks = apk_repo.list(10000)
+    stats = apk_repo.storage_stats()
     jarvis = JarvisDataUsage(
         db_data_bytes=int(stats.get("dataSize", 0)), db_storage_bytes=int(stats.get("storageSize", 0)),
         db_index_bytes=int(stats.get("indexSize", 0)), collections=int(stats.get("collections", 0)),
-        apk_count=apk[0]["n"] if apk else 0, apk_bytes=apk[0]["bytes"] if apk else 0,
-        memory_entries=await db.memory_entries.count_documents({}), chat_messages=await db.chat_messages.count_documents({}))
+        apk_count=len(apks), apk_bytes=sum(int(apk.get("size", 0)) for apk in apks),
+        memory_entries=MemorySQLiteRepository(get_auth_repository().runtime).count_all(),
+        chat_messages=ChatSQLiteRepository(get_auth_repository().runtime).count_all())
     return StorageInfo(disks=disks, jarvis=jarvis, read_at=utcnow())
 
 

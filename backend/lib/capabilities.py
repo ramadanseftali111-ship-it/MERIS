@@ -56,8 +56,9 @@ async def catalog(user: dict) -> list[CapabilityPublic]:
         out.append(CapabilityPublic(id=c.id, name=c.name, category=c.category, description=c.description, module=c.module,
                                     status=status, detail=detail, admin_only=c.admin_only))
     # plugin capabilities registered at runtime (Eklentiler) join the catalog automatically — declared, but not executable yet
-    from lib.db import db
-    for p in await db.plugins.find({}, {"_id": 0, "slug": 1, "name": 1, "enabled": 1, "capabilities": 1}).to_list(200):
+    from lib.agents_sqlite import PluginsSQLiteRepository
+    from lib.auth_store import get_auth_repository
+    for p in PluginsSQLiteRepository(get_auth_repository().runtime).list(200):
         for cap in p.get("capabilities", []):
             out.append(CapabilityPublic(id=f"plugin:{p['slug']}:{cap.get('key', '')}", name=cap.get("name") or cap.get("key", ""), category="Eklentiler",
                                         description=cap.get("description", "") or f"{p['name']} eklentisi", module=f"plugin:{p['slug']}",

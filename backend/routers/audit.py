@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Query
 
-from lib.db import db
+from lib.audit_sqlite import AuditSQLiteRepository
+from lib.auth_store import get_auth_repository
 from models.core import AuditEvent
 
 router = APIRouter(prefix="/audit", tags=["audit"])
@@ -17,5 +18,5 @@ async def list_audit(
         query["entity_type"] = entity_type
     if entity_id:
         query["entity_id"] = entity_id
-    docs = await db.audit_events.find(query, {"_id": 0}).sort("timestamp", -1).to_list(limit)
+    docs = AuditSQLiteRepository(get_auth_repository().runtime).list_events(limit, entity_type, entity_id)
     return [AuditEvent(**doc) for doc in docs]

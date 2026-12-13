@@ -16,8 +16,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from lib.audit import record
+from lib.auth_store import get_auth_repository
+from lib.core_sqlite import ChatSQLiteRepository
+from lib.data_sqlite import MemorySQLiteRepository
 from lib.dates import today_iso
-from lib.db import db
 from lib.capabilities import prompt_summary
 from lib import model_tracker as tracker
 from lib.llm import LlmError, complete, complete_ex, provider_key, stream_complete
@@ -25,6 +27,7 @@ from lib.model_router import candidates, classify
 from lib.redact import redact
 from lib.security import require_user
 from lib.settings_store import get_system, get_user
+from lib.tasks_sqlite import TasksSQLiteRepository
 from models.settings import ActiveModel, ChatReply, ChatRequest, ChatStatus, ConversationMessage, GreetingReply, MemoryEntry, RecallPreview
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -52,12 +55,12 @@ async def recall(user_id: str, query: str, recent_ids: set[str] | None = None) -
     entries: list[dict] = []
     older: list[dict] = []
     if words:
-        rx = [{"content": {"$regex": re.escape(w[:6]), "$options": "i"}} for w in words]
-        entries = await db.memory_entries.find({"user_id": user_id, "$or": rx}, {"_id": 0}).sort("created_at", -1).to_list(15)
-        mrx = [{"text": {"$regex": re.escape(w[:6]), "$options": "i"}} for w in words]
-        older = await db.chat_messages.find({"user_id": user_id, "id": {"$nin": list(recent_ids or [])}, "$or": mrx}, {"_id": 0}).sort("created_at", -1).to_list(6)
+        terms = [word[:6] for word in words]
+        entries = MemorySQLiteRepository(get_auth_repository().runtime).search_content_terms(user_id, terms, 15)
+        older = ChatSQLiteRepository(get_auth_repository().runtime).search(user_id, terms, set(recent_ids or []), 6)
     seen = {e["id"] for e in entries}
-    for e in await db.memory_entries.find({"user_id": user_id}, {"_id": 0}).sort("created_at", -1).to_list(25):
+    recent_entries = MemorySQLiteRepository(get_auth_repository().runtime).list(user_id, None, 25)
+    for e in recent_entries:
         if len(entries) >= 25:
             break
         if e["id"] not in seen:
@@ -73,7 +76,8 @@ async def resolve_default(user_id: str) -> tuple[dict | None, str, str]:
     default = (await get_system()).ai_default
     if not default.provider_id:
         return None, "", "Varsayılan model seçilmedi (Ayarlar > Model Yönetimi)"
-    doc = await db.ai_providers.find_one({"id": default.provider_id}, {"_id": 0})
+    from lib.data_sqlite import AIProvidersSQLiteRepository
+    doc = AIProvidersSQLiteRepository(get_auth_repository().runtime).get_id(default.provider_id)
     if not doc:
         return None, "", "Varsayılan sağlayıcı bulunamadı"
     if not doc.get("enabled", True):
@@ -115,7 +119,7 @@ def build_system(name: str, length: str, auto_memory: bool, entries: list[dict],
         parts.append("Uzun süreli hafızan (kullanıcı hakkında bildiklerin):\n" + "\n".join(f"- {e['content']}" for e in entries))
     if older:
         parts.append("Önceki oturumlardan ilgili konuşma parçaları:\n" + "\n".join(
-            f"- {'Kullanıcı' if m['role'] == 'user' else 'JARVIS'} ({m['created_at'].strftime('%d.%m.%Y')}): {m['text'][:300]}" for m in older))
+            f"- {'Kullanıcı' if m['role'] == 'user' else 'JARVIS'} ({(datetime.fromisoformat(m['created_at']) if isinstance(m['created_at'], str) else m['created_at']).strftime('%d.%m.%Y')}): {m['text'][:300]}" for m in older))
     if auto_memory:
         parts.append("Kullanıcı kendisi hakkında kalıcı bir bilgi, tercih, plan veya hatırlanmasını istediği bir şey söylerse, cevabının EN SONUNA ayrı bir satırda "
                      "[[HATIRLA: üçüncü şahıs ağzından kısa bir cümle]] ekle (ör. [[HATIRLA: Ramadan kahvesini şekersiz içer.]]). Etiketten önce kullanıcıya mutlaka kendi doğal cevabını ver (ör. 'Tamam, aklımda tutacağım.'); bilgiyi cevapta aynen tekrar etme. Geçici veya önemsiz şeyler için etiket ekleme ve etiketi asla açıklama.")
@@ -136,7 +140,7 @@ async def _prepare(user: dict, raw_message: str) -> dict:
         raise HTTPException(status_code=409, detail=reason or "Kullanılabilir yapay zekâ modeli yok (Ayarlar › Model Yönetimi)")
     prefs = (await get_user(user["id"])).conversation
     turns = prefs.history_turns * 2
-    recent = (await db.chat_messages.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(turns))[::-1] if turns else []
+    recent = list(reversed(ChatSQLiteRepository(get_auth_repository().runtime).recent(user["id"], turns))) if turns else []
     entries, older = await recall(user["id"], message, {m["id"] for m in recent})
     system = build_system(user.get("display_name") or user["username"], prefs.reply_length, prefs.auto_memory, entries, older)
     system += "\n\n" + await prompt_summary(user)
@@ -150,12 +154,14 @@ async def _finish(user: dict, ctx: dict, raw: str, doc: dict, model: str, latenc
     reply = redact(REMEMBER.sub("", raw).strip())[0] or "Anladım."
     saved: list[str] = []
     for fact in facts:
-        if not await db.memory_entries.find_one({"user_id": user["id"], "content": {"$regex": f"^{re.escape(fact)}$", "$options": "i"}}):
-            await db.memory_entries.insert_one(MemoryEntry(user_id=user["id"], kind="fact", content=fact, tags=["otomatik"], source="auto").model_dump())
+        exists = any(e["content"] == fact for e in MemorySQLiteRepository(get_auth_repository().runtime).list(user["id"], None, 500))
+        if not exists:
+            memory = MemoryEntry(user_id=user["id"], kind="fact", content=fact, tags=["otomatik"], source="auto")
+            MemorySQLiteRepository(get_auth_repository().runtime).create(memory.model_dump(mode="json"))
             saved.append(fact)
-    await db.chat_messages.insert_many([
-        ConversationMessage(user_id=user["id"], role="user", text=ctx["message"]).model_dump(),
-        ConversationMessage(user_id=user["id"], role="assistant", text=reply, provider_name=doc["name"], model=model, served_model=served or "").model_dump(),
+    ChatSQLiteRepository(get_auth_repository().runtime).append_many([
+        ConversationMessage(user_id=user["id"], role="user", text=ctx["message"]).model_dump(mode="json"),
+        ConversationMessage(user_id=user["id"], role="assistant", text=reply, provider_name=doc["name"], model=model, served_model=served or "").model_dump(mode="json"),
     ])
     await record(actor=user["username"], event="chat.replied", entity_type="chat", entity_id=doc["id"],
                  summary=f"Sohbet yanıtı: {doc['name']} · istenen {model} · yanıtlayan {served or 'doğrulanamadı'} · {latency} ms · görev {ctx['task']}" + (" · yedek model" if fallback else ""),
@@ -170,8 +176,10 @@ async def _model_answer(user: dict, raw_message: str) -> ChatReply:
     started = time.perf_counter()
     text, served = await tracker.answer_model_question(user)
     message = redact(raw_message)[0]
-    await db.chat_messages.insert_many([ConversationMessage(user_id=user["id"], role="user", text=message).model_dump(),
-                                        ConversationMessage(user_id=user["id"], role="assistant", text=text, provider_name="model-check", served_model=served or "").model_dump()])
+    ChatSQLiteRepository(get_auth_repository().runtime).append_many([
+        ConversationMessage(user_id=user["id"], role="user", text=message).model_dump(mode="json"),
+        ConversationMessage(user_id=user["id"], role="assistant", text=text, provider_name="model-check", served_model=served or "").model_dump(mode="json"),
+    ])
     return ChatReply(reply=text, provider_name="JARVIS", model="", latency_ms=int((time.perf_counter() - started) * 1000), memories_used=0, history_used=0,
                      route_task="simple", served_model=served, model_verified=served is not None)
 
@@ -267,12 +275,16 @@ async def greeting(user: dict = Depends(require_user)) -> GreetingReply:
     name = user.get("display_name") or user["username"]
     now = datetime.now(ZoneInfo("Europe/Istanbul"))
     part = _daypart(now.hour)
-    last = await db.chat_messages.find_one({"user_id": user["id"]}, {"_id": 0}, sort=[("created_at", -1)])
-    last_user = await db.chat_messages.find_one({"user_id": user["id"], "role": "user"}, {"_id": 0}, sort=[("created_at", -1)])
+    chat_history = list(reversed(ChatSQLiteRepository(get_auth_repository().runtime).recent(user["id"], 100)))
+    last = chat_history[-1] if chat_history else None
+    last_user = next((message for message in reversed(chat_history) if message["role"] == "user"), None)
     today = today_iso()
-    open_tasks = await db.tasks.count_documents({"status": {"$nin": ["done", "cancelled"]}})
-    overdue = await db.tasks.count_documents({"status": {"$nin": ["done", "cancelled"]}, "due_date": {"$lt": today}})
-    recent_greets = [m["text"] for m in await db.chat_messages.find({"user_id": user["id"], "role": "assistant", "provider_name": "greeting"}, {"_id": 0, "text": 1}).sort("created_at", -1).to_list(5)]
+    tasks = TasksSQLiteRepository(get_auth_repository().runtime)
+    open_tasks = tasks.count(exclude=("done", "cancelled"))
+    overdue = tasks.count(exclude=("done", "cancelled"), due_before=today)
+    greeting_history = ChatSQLiteRepository(get_auth_repository().runtime).recent(user["id"], 100)
+    recent_greets = [m["text"] for m in reversed(greeting_history)
+                     if m["role"] == "assistant" and m.get("provider_name") == "greeting"][-5:]
     doc, model, _ = await resolve_default(user["id"])
     cands = await candidates("simple", doc, model) if doc else []
     text, source = "", "local"
@@ -301,7 +313,8 @@ async def greeting(user: dict = Depends(require_user)) -> GreetingReply:
     if not text:
         options = [o for o in GREET_LOCAL[part] if o.format(n=name) not in recent_greets] or GREET_LOCAL[part]
         text = random.choice(options).format(n=name)
-    await db.chat_messages.insert_one(ConversationMessage(user_id=user["id"], role="assistant", text=text, provider_name="greeting", model=source).model_dump())
+    greeting = ConversationMessage(user_id=user["id"], role="assistant", text=text, provider_name="greeting", model=source)
+    ChatSQLiteRepository(get_auth_repository().runtime).append(greeting.model_dump(mode="json"))
     return GreetingReply(text=text, source=source)
 
 
@@ -311,7 +324,9 @@ async def history(limit: int = Query(default=60, ge=1, le=500), q: str | None = 
     query: dict = {"user_id": user["id"]}
     if q and q.strip():
         query["text"] = {"$regex": re.escape(q.strip()), "$options": "i"}
-    docs = await db.chat_messages.find(query, {"_id": 0}).sort("created_at", -1).to_list(limit)
+    repository = ChatSQLiteRepository(get_auth_repository().runtime)
+    docs = (repository.search(user["id"], [q.strip()], set(), limit) if q and q.strip()
+            else repository.recent(user["id"], limit))
     return [ConversationMessage(**d) for d in reversed(docs)]
 
 
@@ -323,16 +338,16 @@ async def recall_preview(q: str = Query(min_length=1, max_length=200), user: dic
 
 @router.delete("/history/{message_id}", status_code=204)
 async def delete_message(message_id: str, user: dict = Depends(require_user)) -> None:
-    res = await db.chat_messages.delete_one({"id": message_id, "user_id": user["id"]})
-    if not res.deleted_count:
+    deleted = ChatSQLiteRepository(get_auth_repository().runtime).delete(message_id, user["id"])
+    if not deleted:
         raise HTTPException(status_code=404, detail="Mesaj bulunamadı")
 
 
 @router.delete("/history", status_code=204)
 async def clear_history(user: dict = Depends(require_user)) -> None:
-    res = await db.chat_messages.delete_many({"user_id": user["id"]})
+    deleted = ChatSQLiteRepository(get_auth_repository().runtime).clear(user["id"])
     await record(actor=user["username"], event="chat.history_cleared", entity_type="chat", entity_id=user["id"],
-                 summary=f"Konuşma geçmişi silindi ({res.deleted_count} mesaj)")
+                 summary=f"Konuşma geçmişi silindi ({deleted} mesaj)")
 
 
 # ---- capability registry (lib/capabilities.py) ----
@@ -349,7 +364,7 @@ async def _cap_chat(user: dict) -> tuple[str, str]:
 
 @capability("long_memory", "Uzun süreli hafıza", "Hafıza", "Kendin hakkında söylediklerini kaydedip sonra hatırlama", module="chat")
 async def _cap_memory(user: dict) -> tuple[str, str]:
-    n = await db.memory_entries.count_documents({"user_id": user["id"]})
+    n = sum(MemorySQLiteRepository(get_auth_repository().runtime).count_by_kind(user["id"]).values())
     auto = (await get_user(user["id"])).conversation.auto_memory
     return "active", f"{n} kayıt · otomatik kayıt {'açık' if auto else 'kapalı'}"
 

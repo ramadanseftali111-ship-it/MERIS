@@ -3,8 +3,8 @@
 from fastapi import APIRouter, Depends
 
 from lib.audit import record
+from lib.auth_store import get_auth_repository
 from lib.config import mode
-from lib.db import db
 from lib.secrets_box import encryption_ready
 from lib.security import FAILURE_WINDOW, MAX_IP_FAILURES, MAX_USER_FAILURES, idle_minutes, max_hours, require_admin, require_user
 from lib.settings_store import get_system, get_user, set_system_section, set_user_section
@@ -59,7 +59,7 @@ async def put_conversation(body: ConversationSettings, user: dict = Depends(requ
 @router.patch("/profile", response_model=ProfileUpdate)
 async def patch_profile(body: ProfileUpdate, user: dict = Depends(require_user)) -> ProfileUpdate:
     name = body.display_name.strip()
-    await db.users.update_one({"id": user["id"]}, {"$set": {"display_name": name, "updated_at": utcnow()}})
+    get_auth_repository().update_display_name(user["id"], name, utcnow())
     await record(actor=user["username"], event="user.profile_updated", entity_type="user", entity_id=user["id"],
                  summary=f"Görünen ad güncellendi: {name}")
     return ProfileUpdate(display_name=name)

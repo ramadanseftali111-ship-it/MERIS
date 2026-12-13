@@ -9,7 +9,8 @@ import pytest
 
 from lib import llm
 from lib import model_tracker as mt
-from lib.db import db
+from lib.auth_store import get_auth_repository
+from lib.core_sqlite import ModelUsageSQLiteRepository
 from tests.conftest import api_url
 
 # motor binds to the first event loop it is used on: keep every async test of this module on one session loop
@@ -48,19 +49,27 @@ def fake_provider(monkeypatch):
     srv.shutdown()
 
 
-async def test_reported_model_is_used_not_the_requested_one(fake_provider):
+async def test_reported_model_is_used_not_the_requested_one(fake_provider, tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_SQLITE_PATH", str(tmp_path / "jarvis.sqlite3"))
+    get_auth_repository.cache_clear()
     _FakeProvider.reported = "gpt-6-luna"  # e.g. RouteLLM: we ask "route-llm", the provider says which model answered
     text, served = await llm.complete_ex(fake_provider, "route-llm", "s", [{"role": "user", "content": "x"}], source="test")
     assert (text, served) == ("OK", "gpt-6-luna")
-    row = await db.model_usage.find_one({"provider_id": "fake-provider"}, sort=[("at", -1)])
+    repository = ModelUsageSQLiteRepository(get_auth_repository().runtime)
+    row = next((item for item in repository.recent("pytest-model-user", 10) if item["provider_id"] == "fake-provider"), None)
+    assert row is not None
     assert row["requested_model"] == "route-llm" and row["served_model"] == "gpt-6-luna" and row["verified"] is True
 
 
-async def test_missing_model_field_is_never_invented(fake_provider):
+async def test_missing_model_field_is_never_invented(fake_provider, tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_SQLITE_PATH", str(tmp_path / "jarvis.sqlite3"))
+    get_auth_repository.cache_clear()
     _FakeProvider.reported = None
     _text, served = await llm.complete_ex(fake_provider, "route-llm", "s", [{"role": "user", "content": "x"}], source="test")
     assert served is None  # NOT "route-llm": the requested name is not proof of what answered
-    row = await db.model_usage.find_one({"provider_id": "fake-provider"}, sort=[("at", -1)])
+    repository = ModelUsageSQLiteRepository(get_auth_repository().runtime)
+    row = next((item for item in repository.recent("pytest-model-user", 10) if item["provider_id"] == "fake-provider"), None)
+    assert row is not None
     assert row["verified"] is False and row["served_model"] is None
 
 
@@ -124,6 +133,3 @@ def test_active_model_endpoint(admin_headers):
 @pytest.fixture(autouse=True, scope="module")
 def _cleanup():
     yield
-    from pymongo import MongoClient
-    from tests.conftest import _ENV
-    MongoClient(_ENV["MONGO_URL"])[_ENV["DB_NAME"]].model_usage.delete_many({"$or": [{"provider_id": "fake-provider"}, {"user_id": "pytest-model-user"}, {"source": "test", "provider_id": "fake-provider"}]})

@@ -4,7 +4,9 @@ central queue, collects the results (including handoff children) and writes one 
 import json
 import re
 
-from lib.db import db
+from lib.auth_store import get_auth_repository
+from lib.data_sqlite import AIProvidersSQLiteRepository
+from lib.hub_sqlite import HubSQLiteRepository
 from lib.hub import engine as en
 from lib.hub.catalog import AGENTS, BY_SLUG, admin_only, op_def
 from lib.llm import LlmError, complete, provider_key
@@ -32,7 +34,7 @@ def is_hub_request(message: str) -> bool:
 
 async def _llm_doc():
     default = (await get_system()).ai_default
-    doc = await db.ai_providers.find_one({"id": default.provider_id}, {"_id": 0}) if default.provider_id else None
+    doc = AIProvidersSQLiteRepository(get_auth_repository().runtime).get_id(default.provider_id) if default.provider_id else None
     if doc and (not doc.get("enabled", True) or not provider_key(doc)):
         doc = None
     return await candidates("complex", doc, default.model or (doc or {}).get("model", ""))
@@ -137,14 +139,14 @@ async def orchestrate(message: str, user: dict, wait_seconds: int) -> tuple[bool
         except en.HubError as exc:
             refused.append(f"{AGENTS[s.agent_slug]['name']}: {exc}")
     run.task_ids = ids
-    await db.hub_runs.insert_one(run.model_dump())
+    HubSQLiteRepository(get_auth_repository().runtime).append_hub_run(run.model_dump(mode="json"))
     await en.log("jarvis.dispatched", f"JARVIS görevi dağıttı ({planner}): " + ", ".join(f"{s.agent_slug}/{s.op}" for s in plan))
     tasks = await en.wait_for(ids, wait_seconds) if ids else []
     reply = await report(message, tasks) if tasks else ""
     if refused:
         reply = (reply + " " if reply else "") + "Çalıştıramadıklarım: " + "; ".join(refused) + "."
     done = all(t["status"] not in ("queued", "running") for t in tasks)
-    await db.hub_runs.update_one({"id": run.id}, {"$set": {"status": "done" if done else "partial", "summary": reply}})
+    HubSQLiteRepository(get_auth_repository().runtime).update_hub_run(run.id, "done" if done else "partial", reply)
     run.status, run.summary = ("done" if done else "partial"), reply
     if not done:
         reply += " Kalan görevler arka planda sürüyor; Uygulama Merkezi'nden takip edebilirsin."

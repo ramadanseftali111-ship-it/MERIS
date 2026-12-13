@@ -10,8 +10,10 @@ from datetime import timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from lib.audit import record
+from lib.auth_store import get_auth_repository
+from lib.core_sqlite import ActionsSQLiteRepository
+from lib.agents_sqlite import AgentsSQLiteRepository
 from lib.security import actor_name, require_admin
-from lib.db import db
 from lib.settings_store import get_system
 from models.core import ActionCreate, ActionDecision, ActionStatus, RiskLevel, SafeAction, utcnow
 
@@ -40,18 +42,17 @@ def ttl_minutes() -> int:
 
 async def expire_stale() -> None:
     now = utcnow()
-    stale = await db.actions.find({"status": "pending_approval", "expires_at": {"$lt": now}}, {"_id": 0, "id": 1}).to_list(500)
+    stale = [{"id": action_id} for action_id in ActionsSQLiteRepository(get_auth_repository().runtime).expire(now)]
     if not stale:
         return
     ids = [doc["id"] for doc in stale]
-    await db.actions.update_many({"id": {"$in": ids}, "status": "pending_approval"}, {"$set": {"status": "expired", "decided_at": now}})
     for action_id in ids:
         await record(actor="system", event="action.expired", entity_type="action", entity_id=action_id,
                      summary="Onay süresi doldu; eylem otomatik olarak geçersiz sayıldı")
 
 
 async def load(action_id: str) -> SafeAction:
-    doc = await db.actions.find_one({"id": action_id}, {"_id": 0})
+    doc = ActionsSQLiteRepository(get_auth_repository().runtime).get(action_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Eylem bulunamadı")
     return SafeAction(**doc)
@@ -59,7 +60,7 @@ async def load(action_id: str) -> SafeAction:
 
 @router.post("", response_model=SafeAction, status_code=201)
 async def create_action(body: ActionCreate) -> SafeAction:
-    agent = await db.agents.find_one({"id": body.agent_id}, {"_id": 0, "name": 1})
+    agent = AgentsSQLiteRepository(get_auth_repository().runtime).get_agent(body.agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail="Ajan bulunamadı")
     permission = PERMISSION_BY_KIND[body.kind]
@@ -76,7 +77,7 @@ async def create_action(body: ActionCreate) -> SafeAction:
         requires_target_confirmation=risk in ("high", "critical"),
         expires_at=utcnow() + timedelta(minutes=ttl_minutes()),
     )
-    await db.actions.insert_one(action.model_dump())
+    ActionsSQLiteRepository(get_auth_repository().runtime).create(action.model_dump(mode="json"))
     await record(actor=actor_name(), event="action.requested", entity_type="action", entity_id=action.id,
                  summary=f"Onay bekleyen eylem: {action.kind} → {action.target}",
                  details={"agent_id": action.agent_id, "risk": risk, "reason": action.reason})
@@ -86,8 +87,7 @@ async def create_action(body: ActionCreate) -> SafeAction:
 @router.get("", response_model=list[SafeAction])
 async def list_actions(status: ActionStatus | None = Query(default=None)) -> list[SafeAction]:
     await expire_stale()
-    query = {"status": status} if status else {}
-    docs = await db.actions.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
+    docs = ActionsSQLiteRepository(get_auth_repository().runtime).list(status)
     return [SafeAction(**doc) for doc in docs]
 
 
@@ -105,11 +105,8 @@ async def decide_action(action_id: str, body: ActionDecision, _: dict = Depends(
         raise HTTPException(status_code=409, detail=f"Eylem artık karar beklemiyor (durum: {action.status})")
     if body.decision == "approved" and action.requires_target_confirmation and body.confirm_target.strip() != action.target:
         raise HTTPException(status_code=400, detail="Yüksek riskli eylem için hedef birebir yazılarak onaylanmalı")
-    result = await db.actions.update_one(
-        {"id": action_id, "status": "pending_approval"},  # guarded write: a concurrent decision cannot win twice
-        {"$set": {"status": body.decision, "decided_at": utcnow(), "decided_by": actor_name(), "decision_note": body.note}},
-    )
-    if result.modified_count == 0:
+    decided = ActionsSQLiteRepository(get_auth_repository().runtime).decide(action_id, body.decision, utcnow(), actor_name(), body.note)
+    if not decided:
         raise HTTPException(status_code=409, detail="Eylem eşzamanlı olarak karara bağlandı")
     await record(actor=actor_name(), event=f"action.{body.decision}", entity_type="action", entity_id=action_id,
                  summary=f"Eylem {'onaylandı' if body.decision == 'approved' else 'reddedildi'}: {action.kind} → {action.target}",

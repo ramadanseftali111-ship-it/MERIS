@@ -11,9 +11,9 @@ SEEN_FOR is longer than every MAX_AGE, so an event is either refused by its age 
 
 from datetime import datetime, timedelta, timezone
 
-from pymongo.errors import BulkWriteError
 
-from lib.db import db
+from lib.auth_store import get_auth_repository
+from lib.hub_sqlite import HubSQLiteRepository
 from models.core import utcnow
 
 H = 3600
@@ -94,10 +94,4 @@ def check(slug: str, headers, data, body_hash: str) -> list[str]:
 async def first_delivery(keys: list[str]) -> bool:
     """Atomically reserves every key; False when any of them was already seen (replay / provider retry)."""
     now = utcnow()
-    try:
-        await db.hub_webhook_seen.insert_many([{"key": k, "seen_at": now, "expires_at": now + SEEN_FOR} for k in keys], ordered=False)
-        return True
-    except BulkWriteError as exc:
-        if any(e.get("code") == 11000 for e in exc.details.get("writeErrors", [])):
-            return False
-        raise
+    return HubSQLiteRepository(get_auth_repository().runtime).reserve_webhook_keys(keys, now, now + SEEN_FOR)
