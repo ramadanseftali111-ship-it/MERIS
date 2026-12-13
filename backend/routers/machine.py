@@ -5,6 +5,7 @@ import platform
 import socket
 import subprocess
 import time
+import logging
 from collections import OrderedDict
 from pathlib import Path
 
@@ -15,13 +16,17 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 
-from lib.llm import emergent_key
+from lib.auth_store import get_auth_repository
+from lib.data_sqlite import AIProvidersSQLiteRepository
+from lib.llm import emergent_key, provider_key
 from lib.security import require_admin, require_user
+from lib.secrets_box import scrub
 from lib.settings_store import get_user
 from models.core import utcnow
 from models.settings import DiskInfo, GpuInfo, HardwareInfo, JarvisDataUsage, StorageInfo, TtsRequest
 
 router = APIRouter(tags=["machine"])
+log = logging.getLogger(__name__)
 
 _CACHE: "OrderedDict[tuple, bytes]" = OrderedDict()  # repeated lines (greetings) cost nothing twice
 CACHE_SIZE = 128
@@ -29,10 +34,7 @@ CACHE_SIZE = 128
 
 @router.post("/tts")
 async def tts(body: TtsRequest, user: dict = Depends(require_user)) -> Response:
-    from emergentintegrations.llm.openai import OpenAITextToSpeech
-    key = emergent_key()
-    if not key:
-        raise HTTPException(status_code=503, detail="Emergent anahtarı tanımlı değil; doğal ses üretilemez")
+    natural_key = emergent_key()
     voice_prefs = (await get_user(user["id"])).voice
     engine = body.engine or ("elevenlabs" if voice_prefs.engine == "elevenlabs" else "openai")
     fallback = ""
@@ -40,8 +42,9 @@ async def tts(body: TtsRequest, user: dict = Depends(require_user)) -> Response:
         from lib.elevenlabs import synthesize
         from routers.voice_providers import eleven_key, load as load_eleven
         doc = await load_eleven()
-        key, voice_id = eleven_key(doc), body.eleven_voice_id or voice_prefs.eleven_voice_id or doc.get("default_voice_id", "")
-        if not key:
+        eleven_api_key = eleven_key(doc)
+        voice_id = body.eleven_voice_id or voice_prefs.eleven_voice_id or doc.get("default_voice_id", "")
+        if not eleven_api_key:
             fallback = "ElevenLabs anahtarı yok"
         elif not voice_id:
             fallback = "ElevenLabs sesi seçilmedi"
@@ -50,22 +53,41 @@ async def tts(body: TtsRequest, user: dict = Depends(require_user)) -> Response:
             audio = _CACHE.get(ck)
             try:
                 if audio is None:
-                    audio = await synthesize(key, voice_id, body.text, doc.get("model_id") or "eleven_multilingual_v2")
+                    audio = await synthesize(eleven_api_key, voice_id, body.text, doc.get("model_id") or "eleven_multilingual_v2")
                     _CACHE[ck] = audio
                     if len(_CACHE) > CACHE_SIZE:
                         _CACHE.popitem(last=False)
                 return Response(content=audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store", "X-Tts-Engine": "elevenlabs", "X-Tts-Voice": voice_id})
             except Exception as exc:
-                fallback = str(exc)[:160]
+                fallback = scrub(str(exc), eleven_api_key)[:160]
+    if not natural_key:
+        provider = AIProvidersSQLiteRepository(get_auth_repository().runtime).get_slug("openai")
+        if provider and provider.get("enabled", True):
+            natural_key = provider_key(provider) or ""
+    if not natural_key:
+        detail = "Doğal ses için EMERGENT_LLM_KEY veya Yapay Zekâ ayarlarındaki OpenAI API anahtarı gerekli. Alternatif olarak Ses ayarlarından Tarayıcı sesi seçin."
+        if fallback:
+            detail = f"ElevenLabs üretimi başarısız ({fallback}); doğal ses fallback'i için Emergent veya OpenAI API anahtarı gerekli."
+        raise HTTPException(status_code=503, detail=detail)
+    try:
+        from emergentintegrations.llm.openai import OpenAITextToSpeech
+    except ImportError as exc:
+        log.exception("TTS runtime dependency is unavailable")
+        raise HTTPException(status_code=503, detail="Doğal ses motoru bu kurulumda bulunamadı. Uygulamayı güncelleyin veya Tarayıcı sesi seçin.") from exc
     voice, model = body.voice or voice_prefs.openai_voice, body.model or voice_prefs.tts_model
     speed = round(body.speed if body.speed is not None else voice_prefs.rate, 2)
     cache_key = (model, voice, speed, body.text)
     audio = _CACHE.get(cache_key)
     if audio is None:
         try:
-            audio = await OpenAITextToSpeech(api_key=key).generate_speech(text=body.text, model=model, voice=voice, speed=speed)
+            audio = await OpenAITextToSpeech(api_key=natural_key).generate_speech(text=body.text, model=model, voice=voice, speed=speed)
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Ses üretilemedi: {str(exc)[:160]}") from exc
+            detail = scrub(str(exc), natural_key)[:200]
+            log.error("OpenAI TTS synthesis failed: %s", detail or type(exc).__name__)
+            raise HTTPException(status_code=502, detail=f"Doğal ses üretilemedi: {detail or type(exc).__name__}") from exc
+        if not isinstance(audio, bytes) or len(audio) < 100:
+            log.error("OpenAI TTS returned an empty or invalid audio payload")
+            raise HTTPException(status_code=502, detail="Ses servisi boş veya geçersiz ses verisi döndürdü.")
         _CACHE[cache_key] = audio
         if len(_CACHE) > CACHE_SIZE:
             _CACHE.popitem(last=False)
