@@ -63,7 +63,7 @@ export function VoiceSection({ bundle }: { bundle: SettingsBundle }) {
           <Row label="Sesli yanıt" hint="JARVIS'in cevapları sesli okunur">
             <Toggle checked={form.voice_reply} onChange={(v) => set("voice_reply", v)} testId="voice-reply-switch" label="Sesli yanıt" />
           </Row>
-          <Row label="Ses kaynağı" hint={openai ? "OpenAI doğal sesleri, Emergent anahtarı ile (kullanım bakiyeden düşer)" : form.engine === "elevenlabs" ? "ElevenLabs hesabınızın sesleri (çalışmazsa doğal sese döner)" : "Cihazınızda yüklü sesler (ücretsiz)"}>
+          <Row label="Ses kaynağı" hint={openai ? "OpenAI doğal sesleri: Emergent anahtarı veya Yapay Zekâ ayarlarına eklenen OpenAI anahtarı gerekir" : form.engine === "elevenlabs" ? "ElevenLabs hesabınızın sesleri (çalışmazsa doğal sese döner)" : "Cihazınızda yüklü sesler (ücretsiz)"}>
             <div className="sc-swatches" role="radiogroup">
               <button role="radio" aria-checked={openai} className={`sc-swatch${openai ? " is-on" : ""}`} onClick={() => set("engine", "openai")} data-testid="voice-engine-openai">Doğal ses (OpenAI)</button>
               <button role="radio" aria-checked={form.engine === "browser"} className={`sc-swatch${form.engine === "browser" ? " is-on" : ""}`} onClick={() => set("engine", "browser")} data-testid="voice-engine-browser">Tarayıcı sesi</button>

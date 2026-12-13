@@ -1,4 +1,5 @@
 # Desktop core runtime: keep this aligned with backend/requirements.txt imports used by the packaged server.
+emergentintegrations==0.2.2
 fastapi==0.141.1
 starlette==1.10.0
 uvicorn==0.52.1

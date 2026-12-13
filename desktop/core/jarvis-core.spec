@@ -24,8 +24,8 @@ a = Analysis(
     [str(ROOT / "desktop" / "core" / "jarvis_core.py")],
     pathex=[str(BACKEND)],
     datas=collect_data_files("tzdata") + [(str(ROOT / "architecture" / "sqlite_validation" / "source_schema.sql"), "architecture/sqlite_validation")],  # Windows has no IANA time-zone database for zoneinfo
-    hiddenimports=backend_modules() + collect_submodules("uvicorn") + collect_submodules("httpx") + collect_submodules("cryptography") + ["argon2", "_argon2_cffi_bindings", "tzdata", "multipart", "psutil"],
-    excludes=["pandas", "numpy", "emergentintegrations", "pytest", "tkinter", "tests"],
+    hiddenimports=backend_modules() + collect_submodules("uvicorn") + collect_submodules("httpx") + collect_submodules("cryptography") + collect_submodules("emergentintegrations") + collect_submodules("litellm") + ["argon2", "_argon2_cffi_bindings", "tzdata", "multipart", "psutil"],
+    excludes=["pandas", "numpy", "pytest", "tkinter", "tests"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)
