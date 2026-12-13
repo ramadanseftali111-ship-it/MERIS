@@ -31,7 +31,7 @@ jobs:
       - name: Run SQLite runtime and schema unittest suites
         shell: pwsh
         working-directory: backend
-        run: python -m unittest -v tests.test_sqlite_runtime tests.test_sqlite_schema
+        run: python -m unittest discover -v -s tests -p "test_sqlite_*.py"
 
       - name: Prepare isolated Windows LocalAppData test folder
         shell: pwsh
