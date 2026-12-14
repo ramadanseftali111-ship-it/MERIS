@@ -184,8 +184,9 @@ fn main() {
                         // Get stored error message from BootError state
                         let error_msg = handle
                             .try_state::<BootError>()
-                            .and_then(|state| state.0.lock().ok())
-                            .and_then(|mut guard| guard.take())
+                            .and_then(|state| {
+                                state.0.lock().ok().and_then(|mut guard| guard.take())
+                            })
                             .unwrap_or_else(|| "Çekirdek başlatılamadı veya zaman aşımı".to_string());
                         
                         // Safely serialize error for JavaScript
