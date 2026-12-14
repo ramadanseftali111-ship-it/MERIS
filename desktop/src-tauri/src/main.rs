@@ -4,6 +4,7 @@
 // No Tauri IPC commands are exposed: the UI talks to its own backend over HTTP like in the browser.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -15,6 +16,7 @@ use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder}
 use tauri_plugin_updater::UpdaterExt;
 
 struct Core(Mutex<Option<Child>>);
+struct BootError(Mutex<Option<String>>);
 
 fn free_port() -> std::io::Result<u16> {
     Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
@@ -34,14 +36,26 @@ fn resource_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
     app.path().resource_dir()
 }
 
-fn spawn_core(app: &AppHandle, port: u16) -> Result<Child, Box<dyn std::error::Error>> {
-    let res = resource_dir(app)?;
-    let data = app.path().app_local_data_dir()?; // %LOCALAPPDATA%\com.ramadan.jarvis
-    std::fs::create_dir_all(&data)?;
+fn spawn_core(app: &AppHandle, port: u16) -> Result<Child, String> {
+    let res = resource_dir(app).map_err(|e| format!("Kaynak dizini okunamadı: {}", e))?;
+    let data = app.path().app_local_data_dir().map_err(|e| format!("Veri dizini oluşturulamadı: {}", e))?;
+    std::fs::create_dir_all(&data).map_err(|e| format!("Veri klasörü oluşturulamadı: {}", e))?;
+
     let core = res.join("core").join(exe("jarvis-core"));
     if !core.is_file() {
-        return Err(format!("JARVIS çekirdeği bulunamadı: {}", core.display()).into());
+        return Err(format!("JARVIS çekirdeği bulunamadı: {}", core.display()));
     }
+
+    // Open log file for core stdout/stderr
+    let logs_dir = data.join("logs");
+    std::fs::create_dir_all(&logs_dir).map_err(|e| format!("Log klasörü oluşturulamadı ({}): {}", logs_dir.display(), e))?;
+    let log_path = logs_dir.join("core.log");
+    let log_file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|e| format!("Log dosyası açılamadı ({}): {}", log_path.display(), e))?;
+
     let mut cmd = Command::new(&core);
     cmd.arg("--port").arg(port.to_string())
         .arg("--data-dir").arg(&data)
@@ -49,14 +63,16 @@ fn spawn_core(app: &AppHandle, port: u16) -> Result<Child, Box<dyn std::error::E
         .arg("--parent-pid").arg(std::process::id().to_string())
         .arg("--watch-stdin")
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(log_file.try_clone().map_err(|e| format!("Log dosyası klonlanamadı: {}", e))?)
+        .stderr(log_file);
+
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    Ok(cmd.spawn()?)
+
+    cmd.spawn().map_err(|e| format!("Çekirdek işlemi başlatılamadı: {}", e))
 }
 
 /// True once the core answers GET /api/meta with HTTP 200.
@@ -125,8 +141,24 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let port = free_port()?;
-            let child = spawn_core(app.handle(), port).map_err(|e| e.to_string())?;
-            app.manage(Core(Mutex::new(Some(child))));
+            
+            // Spawn core or store error
+            let spawn_error = match spawn_core(app.handle(), port) {
+                Ok(child) => {
+                    app.manage(Core(Mutex::new(Some(child))));
+                    None
+                }
+                Err(e) => {
+                    eprintln!("Çekirdek başlatma hatası: {}", e);
+                    app.manage(Core(Mutex::new(None)));
+                    Some(e)
+                }
+            };
+            
+            // Store error in state for boot screen
+            if let Some(err) = spawn_error {
+                app.manage(BootError(Mutex::new(Some(err))));
+            }
 
             // Phase 1: Update checking disabled
             // tauri_plugin_updater is loaded but inactive (no RSA key, no update endpoint)
@@ -141,7 +173,7 @@ fn main() {
 
             let handle = app.handle().clone();
             std::thread::spawn(move || {
-                let deadline = Instant::now() + Duration::from_secs(90);
+                let deadline = Instant::now() + Duration::from_secs(30);
                 loop {
                     if core_ready(port) {
                         if let Ok(url) = Url::parse(&format!("http://127.0.0.1:{port}/")) {
@@ -150,10 +182,24 @@ fn main() {
                         return;
                     }
                     if core_exited(&handle) || Instant::now() > deadline {
-                        let _ = window.eval("window.jarvisBootFailed && window.jarvisBootFailed()");
+                        // Get stored error message
+                        let error_msg = handle
+                            .try_state::<BootError>()
+                            .and_then(|s| Ok(s.0.lock().ok()?.take()))
+                            .flatten()
+                            .unwrap_or_else(|| "Çekirdek başlatılamadı veya zaman aşımı".to_string());
+                        
+                        // Safely serialize error for JavaScript
+                        let escaped = error_msg
+                            .replace('\\', "\\\\")
+                            .replace('"', "\\\"")
+                            .replace('\n', "\\n")
+                            .replace('\r', "\\r");
+                        let js = format!("window.jarvisBootFailed && window.jarvisBootFailed(\"{}\")", escaped);
+                        let _ = window.eval(&js);
                         return;
                     }
-                    std::thread::sleep(Duration::from_millis(400));
+                    std::thread::sleep(Duration::from_millis(300));
                 }
             });
             Ok(())
