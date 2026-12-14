@@ -4,7 +4,7 @@
 // No Tauri IPC commands are exposed: the UI talks to its own backend over HTTP like in the browser.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -13,7 +13,6 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_updater::UpdaterExt;
 
 struct Core(Mutex<Option<Child>>);
 struct BootError(Mutex<Option<String>>);
@@ -182,11 +181,11 @@ fn main() {
                         return;
                     }
                     if core_exited(&handle) || Instant::now() > deadline {
-                        // Get stored error message
+                        // Get stored error message from BootError state
                         let error_msg = handle
                             .try_state::<BootError>()
-                            .and_then(|s| Ok(s.0.lock().ok()?.take()))
-                            .flatten()
+                            .and_then(|state| state.0.lock().ok())
+                            .and_then(|mut guard| guard.take())
                             .unwrap_or_else(|| "Çekirdek başlatılamadı veya zaman aşımı".to_string());
                         
                         // Safely serialize error for JavaScript
