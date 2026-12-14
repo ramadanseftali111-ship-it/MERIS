@@ -225,22 +225,22 @@ jobs:
           size_mb=$(echo "scale=1; $size / 1048576" | bc)
           
           # Create release notes
-          notes=$(cat << EOF
-## RAMADAN J.A.R.V.I.S. Desktop v${version}
+          notes=$(cat <<- EOF
+            ## RAMADAN J.A.R.V.I.S. Desktop v${version}
 
-### Download & Install
-1. Download **Setup.exe** from Assets below
-2. Run installer (admin rights not required, per-user install)
+            ### Download & Install
+            1. Download **Setup.exe** from Assets below
+            2. Run installer (admin rights not required, per-user install)
 
-### Verification
-**SHA-256:** \`${hash}\`
+            ### Verification
+            **SHA-256:** \`${hash}\`
 
-If you want to verify manually:
-\`\`\`powershell
-certutil -hashfile Setup.exe SHA256
-\`\`\`
-EOF
-)
+            If you want to verify manually:
+            \`\`\`powershell
+            certutil -hashfile Setup.exe SHA256
+            \`\`\`
+          EOF
+          )
           
           # Create DRAFT release (not public yet)
           gh release create "$tag" \
