@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-windows:
@@ -170,3 +170,58 @@ jobs:
             ci-artifacts/*.exe
             ci-artifacts/CHECKSUM.txt
           if-no-files-found: error
+
+      - name: Create GitHub Release (DRAFT)
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $config = Get-Content -Raw 'desktop/src-tauri/tauri.conf.json' | ConvertFrom-Json
+          $version = $config.version
+          $tag = "v${version}"
+
+          # Setup.exe location
+          $installer = "desktop/src-tauri/target/release/bundle/nsis/$($config.productName)_${version}_x64-setup.exe"
+
+          if (-not (Test-Path $installer)) {
+            throw "Installer not found: $installer"
+          }
+
+          $size = (Get-Item $installer).Length
+          $hash = (Get-FileHash -Algorithm SHA256 $installer).Hash
+
+          # Create release notes
+          $notes = @"
+          ## RAMADAN J.A.R.V.I.S. Desktop v${version}
+
+          ### Download & Install
+          1. Download **Setup.exe** from Assets below
+          2. Run installer (admin rights not required, per-user install)
+
+          ### Auto-Updates
+          After installation, the app will automatically check for new versions and update silently.
+
+          ### Verification
+          **SHA-256:** \`${hash}\`
+
+          If you want to verify manually:
+          \`\`\`powershell
+          certutil -hashfile Setup.exe SHA256
+          \`\`\`
+          "@
+
+          # Create DRAFT release (not public yet)
+          gh release create $tag `
+            --title "RAMADAN J.A.R.V.I.S. v${version}" `
+            --notes $notes `
+            --draft `
+            --repo ${{ github.repository }} `
+            $installer
+
+          Write-Host "✅ DRAFT release created: $tag"
+          Write-Host "   Installer: $(Split-Path $installer -Leaf) ($('{0:F1}' -f ($size/1MB)) MB)"
+          Write-Host "   SHA-256: $hash"
+          Write-Host ""
+          Write-Host "   📌 Status: DRAFT (not public)"
+          Write-Host "   📌 Action: Maintainer must review & click 'Publish' in GitHub UI"
+          Write-Host "   📌 URL: https://github.com/${{ github.repository }}/releases/tag/$tag"

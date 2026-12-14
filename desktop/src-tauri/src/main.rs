@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_updater::UpdaterExt;
 
 struct Core(Mutex<Option<Child>>);
 
@@ -121,10 +122,31 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
+        .plugin(tauri_plugin_updater::init())
         .setup(|app| {
             let port = free_port()?;
             let child = spawn_core(app.handle(), port).map_err(|e| e.to_string())?;
             app.manage(Core(Mutex::new(Some(child))));
+
+            // Check for updates on startup
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                match handle.updater().check().await {
+                    Ok(Some(update)) => {
+                        eprintln!("Update available: v{}", update.latest_version());
+                        // User will be prompted to install if updater dialog is enabled
+                        // Installation happens in background
+                        let _ = update.download_and_install().await;
+                    }
+                    Ok(None) => {
+                        eprintln!("App is up-to-date");
+                    }
+                    Err(e) => {
+                        eprintln!("Failed to check for updates: {}", e);
+                        // Silently fail - app continues working
+                    }
+                }
+            });
 
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("RAMADAN J.A.R.V.I.S.")

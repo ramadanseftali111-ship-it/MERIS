@@ -1,0 +1,31 @@
+# TAURI UPDATER SIGNING KEYS
+# Private key MUST NEVER be committed to git
+# Only GitHub Actions (via TAURI_SIGNING_PRIVATE_KEY secret) should use it
+
+# Private signing key - SENSITIVE, NEVER commit!
+private.key
+private_key.pem
+
+# Public key - SAFE to commit, but can be generated locally
+# Uncomment below if you want to prevent public key from being tracked
+# public.key
+# public_key.pem
+
+# macOS code signing certificates (if used in future)
+*.p12
+*.pfx
+*.cer
+*.p8
+
+# Backup files
+*.bak
+*.tmp
+
+# IDE artifacts
+.DS_Store
+Thumbs.db
+
+# Temporary build artifacts (not needed in git)
+*.o
+*.so
+*.a
