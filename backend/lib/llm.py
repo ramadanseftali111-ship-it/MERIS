@@ -8,7 +8,6 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 import os
-import uuid
 
 import time
 
@@ -31,10 +30,32 @@ def provider_key(doc: dict) -> str | None:
     return emergent_key() or None if doc["kind"] == "emergent" else decrypt(doc.get("api_key_enc"))
 
 
+def emergent_proxy_url(*, chat: bool = False) -> str:
+    base = os.getenv("INTEGRATION_PROXY_URL")
+    if chat and not base:
+        base = os.getenv("integration_proxy_url")
+    return (base or "https://integrations.emergentagent.com") + "/llm"
+
+
+def emergent_headers(*, chat: bool = False) -> dict:
+    app = os.getenv("APP_URL") or (os.getenv("REACT_APP_BACKEND_URL") if chat else None)
+    return {"X-App-ID": app} if app else {}
+
+
 def _http_error(status: int, body: str) -> str:
     known = {401: "API anahtarı geçersiz veya yetkisiz (401)", 403: "Erişim reddedildi (403)",
              404: "Adres veya model bulunamadı (404)", 429: "Kota veya istek sınırı aşıldı (429)"}
     return known.get(status, f"Sağlayıcı hata döndürdü ({status})") + (f": {body[:180]}" if body else "")
+
+
+def _provider_error(exc: Exception, key: str) -> str:
+    status = getattr(exc, "status_code", None)
+    if status in (408, 504) or "timeout" in type(exc).__name__.lower():
+        return "Zaman aşımı: sağlayıcı yanıt vermedi"
+    detail = scrub(str(exc), key)
+    if isinstance(status, int) and status >= 400:
+        return _http_error(status, detail)
+    return f"Bağlantı hatası: {detail[:200]}"
 
 
 async def _openai_compatible(url: str, key: str, model: str, system: str, messages: list[dict], timeout: float) -> tuple[str, str | None]:
@@ -55,19 +76,53 @@ async def _openai_compatible(url: str, key: str, model: str, system: str, messag
     raise LlmError(_http_error(res.status_code, scrub(detail, key)))
 
 
-async def _emergent(key: str, model: str, system: str, messages: list[dict], timeout: float) -> tuple[str, str | None]:
-    from emergentintegrations.llm.chat import LlmChat, UserMessage
+def _emergent_params(key: str, model: str, system: str, messages: list[dict]) -> dict:
     if "/" not in model:
         raise LlmError("Model 'sağlayıcı/model' biçiminde olmalı (ör. openai/gpt-5.2)")
     provider, name = model.split("/", 1)
-    # earlier turns travel inside the system prompt as a transcript; the last user turn is the message
     *earlier, last = messages
     transcript = "\n".join(f"{'Kullanıcı' if m['role'] == 'user' else 'JARVIS'}: {m['content']}" for m in earlier)
     full_system = system + (f"\n\nSon konuşma geçmişi:\n{transcript}" if transcript else "")
-    chat = LlmChat(api_key=key, session_id=f"jarvis-{uuid.uuid4()}", system_message=full_system).with_model(provider, name)
-    # send_message_with_tools (no tools configured) = same request as send_message, but exposes the raw provider response
-    res = await asyncio.wait_for(chat.send_message_with_tools(UserMessage(text=last["content"])), timeout=timeout)
-    return str(res.content or ""), served_name(getattr(res.raw, "model", None))
+    params = {"model": f"gemini/{name}" if provider == "gemini" else name, "api_key": key,
+              "api_base": emergent_proxy_url(chat=True), "custom_llm_provider": "openai",
+              "messages": [{"role": "system", "content": full_system},
+                           {"role": "user", "content": [{"type": "text", "text": last["content"]}]}]}
+    headers = emergent_headers(chat=True)
+    if headers:
+        params["extra_headers"] = headers
+    return params
+
+
+def _capture_emergent_stream_model(stream, reported: list):
+    """Observe raw OpenAI SDK chunks before LiteLLM 1.80.0 overwrites model.
+
+    If the pinned library exposes another stream shape, fail closed: the
+    requested model is not evidence that the provider served it.
+    """
+    try:
+        from openai import AsyncStream
+        from openai.types.chat import ChatCompletionChunk
+    except ImportError:
+        return None
+    source = getattr(stream, "completion_stream", None)
+    if not isinstance(source, AsyncStream):
+        return None
+
+    async def observe():
+        async for chunk in source:
+            if isinstance(chunk, ChatCompletionChunk):
+                reported[0] = served_name(getattr(chunk, "model", None)) or reported[0]
+            yield chunk
+
+    stream.completion_stream = observe()
+    return source
+
+
+async def _emergent(key: str, model: str, system: str, messages: list[dict], timeout: float) -> tuple[str, str | None]:
+    import litellm
+    params = _emergent_params(key, model, system, messages)
+    res = await asyncio.wait_for(litellm.acompletion(**params), timeout=timeout)
+    return str(res.choices[0].message.content or ""), served_name(getattr(res, "model", None))
 
 
 async def complete(doc: dict, model: str, system: str, messages: list[dict], timeout: float = 60.0, **track) -> str:
@@ -90,12 +145,12 @@ async def complete_ex(doc: dict, model: str, system: str, messages: list[dict], 
         return text, served
     except LlmError:
         raise
-    except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
-        raise LlmError("Zaman aşımı: sağlayıcı yanıt vermedi") from exc
-    except httpx.RequestError as exc:
-        raise LlmError("Sağlayıcı adresine ulaşılamadı") from exc
+    except (httpx.TimeoutException, asyncio.TimeoutError):
+        raise LlmError("Zaman aşımı: sağlayıcı yanıt vermedi") from None
+    except httpx.RequestError:
+        raise LlmError("Sağlayıcı adresine ulaşılamadı") from None
     except Exception as exc:
-        raise LlmError(scrub(f"Bağlantı hatası: {str(exc)[:200]}", key)) from exc
+        raise LlmError(_provider_error(exc, key)) from None
 
 
 async def stream_complete(doc: dict, model: str, system: str, messages: list[dict], timeout: float = 90.0, meta: dict | None = None) -> AsyncIterator[str]:
@@ -109,28 +164,34 @@ async def stream_complete(doc: dict, model: str, system: str, messages: list[dic
         raise LlmError("API anahtarı girilmemiş" if doc["kind"] != "emergent" else "Emergent anahtarı sunucuda tanımlı değil")
     try:
         if doc["kind"] == "emergent":
-            from emergentintegrations.llm.chat import LlmChat, StreamDone, TextDelta, UserMessage
-            if "/" not in model:
-                raise LlmError("Model 'sağlayıcı/model' biçiminde olmalı (ör. openai/gpt-5.2)")
-            provider, name = model.split("/", 1)
-            *earlier, last = messages
-            transcript = "\n".join(f"{'Kullanıcı' if m['role'] == 'user' else 'JARVIS'}: {m['content']}" for m in earlier)
-            full_system = system + (f"\n\nSon konuşma geçmişi:\n{transcript}" if transcript else "")
-            chat = LlmChat(api_key=key, session_id=f"jarvis-{uuid.uuid4()}", system_message=full_system).with_model(provider, name)
+            import litellm
+            params = _emergent_params(key, model, system, messages)
+            params.update(stream=True, stream_options={"include_usage": True})
             async with asyncio.timeout(timeout):
-                async for ev in chat.stream_message(UserMessage(text=last["content"])):
-                    if isinstance(ev, TextDelta) and ev.content:
-                        yield ev.content
-                    elif isinstance(ev, StreamDone):
-                        meta["served_model"] = served_name(getattr(ev.raw, "model", None))
-                        break
+                stream = await litellm.acompletion(**params)
+                reported = [None]
+                source = _capture_emergent_stream_model(stream, reported)
+                try:
+                    async for chunk in stream:
+                        choices = getattr(chunk, "choices", None) or []
+                        delta = getattr(choices[0], "delta", None) if choices else None
+                        text = getattr(delta, "content", None) if delta else None
+                        if text:
+                            yield text
+                finally:
+                    close = getattr(stream, "aclose", None)
+                    if close:
+                        await close()
+                    if source is not None:
+                        await source.close()
+            meta["served_model"] = reported[0]
             return
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10.0)) as client:
             async with client.stream("POST", doc["endpoint_url"], headers={"Authorization": f"Bearer {key}"},
                                      json={"model": model, "stream": True, "messages": [{"role": "system", "content": system}, *messages]}) as res:
                 if res.status_code != 200:
                     body = (await res.aread()).decode(errors="ignore")
-                    raise LlmError(_http_error(res.status_code, scrub(body[:300], key)))
+                    raise LlmError(_http_error(res.status_code, scrub(body, key)[:300]))
                 async for line in res.aiter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -147,9 +208,9 @@ async def stream_complete(doc: dict, model: str, system: str, messages: list[dic
                         yield delta
     except LlmError:
         raise
-    except (httpx.TimeoutException, asyncio.TimeoutError, TimeoutError) as exc:
-        raise LlmError("Zaman aşımı: sağlayıcı yanıt vermedi") from exc
-    except httpx.RequestError as exc:
-        raise LlmError("Sağlayıcı adresine ulaşılamadı") from exc
+    except (httpx.TimeoutException, asyncio.TimeoutError, TimeoutError):
+        raise LlmError("Zaman aşımı: sağlayıcı yanıt vermedi") from None
+    except httpx.RequestError:
+        raise LlmError("Sağlayıcı adresine ulaşılamadı") from None
     except Exception as exc:
-        raise LlmError(scrub(f"Bağlantı hatası: {str(exc)[:200]}", key)) from exc
+        raise LlmError(_provider_error(exc, key)) from None

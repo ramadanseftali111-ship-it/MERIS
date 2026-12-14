@@ -22,6 +22,7 @@ from lib.llm import emergent_key, provider_key
 from lib.security import require_admin, require_user
 from lib.secrets_box import scrub
 from lib.settings_store import get_user
+from lib.tts import synthesize as synthesize_natural
 from models.core import utcnow
 from models.settings import DiskInfo, GpuInfo, HardwareInfo, JarvisDataUsage, StorageInfo, TtsRequest
 
@@ -35,6 +36,7 @@ CACHE_SIZE = 128
 @router.post("/tts")
 async def tts(body: TtsRequest, user: dict = Depends(require_user)) -> Response:
     natural_key = emergent_key()
+    use_emergent = bool(natural_key)
     voice_prefs = (await get_user(user["id"])).voice
     engine = body.engine or ("elevenlabs" if voice_prefs.engine == "elevenlabs" else "openai")
     fallback = ""
@@ -69,22 +71,20 @@ async def tts(body: TtsRequest, user: dict = Depends(require_user)) -> Response:
         if fallback:
             detail = f"ElevenLabs üretimi başarısız ({fallback}); doğal ses fallback'i için Emergent veya OpenAI API anahtarı gerekli."
         raise HTTPException(status_code=503, detail=detail)
-    try:
-        from emergentintegrations.llm.openai import OpenAITextToSpeech
-    except ImportError as exc:
-        log.exception("TTS runtime dependency is unavailable")
-        raise HTTPException(status_code=503, detail="Doğal ses motoru bu kurulumda bulunamadı. Uygulamayı güncelleyin veya Tarayıcı sesi seçin.") from exc
     voice, model = body.voice or voice_prefs.openai_voice, body.model or voice_prefs.tts_model
     speed = round(body.speed if body.speed is not None else voice_prefs.rate, 2)
     cache_key = (model, voice, speed, body.text)
     audio = _CACHE.get(cache_key)
     if audio is None:
         try:
-            audio = await OpenAITextToSpeech(api_key=natural_key).generate_speech(text=body.text, model=model, voice=voice, speed=speed)
+            audio = await synthesize_natural(natural_key, text=body.text, model=model, voice=voice, speed=speed, emergent=use_emergent)
+        except ImportError as exc:
+            log.error("TTS runtime dependency is unavailable: %s", scrub(str(exc), natural_key)[:200])
+            raise HTTPException(status_code=503, detail="Doğal ses motoru bu kurulumda bulunamadı. Uygulamayı güncelleyin veya Tarayıcı sesi seçin.") from None
         except Exception as exc:
             detail = scrub(str(exc), natural_key)[:200]
             log.error("OpenAI TTS synthesis failed: %s", detail or type(exc).__name__)
-            raise HTTPException(status_code=502, detail=f"Doğal ses üretilemedi: {detail or type(exc).__name__}") from exc
+            raise HTTPException(status_code=502, detail=f"Doğal ses üretilemedi: {detail or type(exc).__name__}") from None
         if not isinstance(audio, bytes) or len(audio) < 100:
             log.error("OpenAI TTS returned an empty or invalid audio payload")
             raise HTTPException(status_code=502, detail="Ses servisi boş veya geçersiz ses verisi döndürdü.")

@@ -1,81 +1,172 @@
-name: Windows masaüstü kurulum dosyası
+name: Windows masaüstü test derlemesi
 
 on:
   workflow_dispatch:
-  push:
-    tags: ["desktop-v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows:
-    runs-on: windows-latest
-    timeout-minutes: 60
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
       - name: Verify SQLite build source
-        shell: pwsh
         run: |
           git merge-base --is-ancestor 5f99c87ad9cdf795080f6b5f46534bda73b65893 HEAD
           if ($LASTEXITCODE -ne 0) { throw "The build must include the SQLite migration." }
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: corepack enable
-      - run: corepack prepare yarn@4.0.2 --activate
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desktop/src-tauri
-      
-      - name: Build installer
-        shell: pwsh
-        run: ./desktop/scripts/build-windows.ps1
-      
-      - name: Prepare release files
-        id: release
-        shell: pwsh
+          targets: x86_64-pc-windows-msvc
+
+      - name: Verify Windows build prerequisites
         run: |
-          $config = Get-Content -Raw "desktop/src-tauri/tauri.conf.json" | ConvertFrom-Json
-          $installer = Get-Item -LiteralPath "desktop/src-tauri/target/release/bundle/nsis/$($config.productName)_$($config.version)_x64-setup.exe"
-          if ($installer.Length -le 0) { throw "Installer is empty." }
-          New-Item -ItemType Directory -Force release | Out-Null
-          $releaseName = $installer.Name.Replace(' ', '.')
-          Copy-Item -LiteralPath $installer.FullName -Destination "release/$releaseName"
-          $checksum = (Get-FileHash -LiteralPath "release/$releaseName" -Algorithm SHA256).Hash
-          Set-Content -Path "release/CHECKSUM.txt" -Value "$checksum  $releaseName" -Encoding ascii
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $tag = $env:GITHUB_REF_NAME
-          } else {
-            $tag = "desktop-v$($config.version)-sqlite-build-$env:GITHUB_RUN_NUMBER"
+          $ErrorActionPreference = 'Stop'
+          foreach ($tool in @('node', 'python', 'rustc', 'cargo', 'rustup', 'corepack')) {
+            if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "Required tool missing: $tool" }
           }
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-      
-      - name: Upload artifact
+          node --version
+          if ($LASTEXITCODE -ne 0) { throw 'Node.js version check failed.' }
+          python --version
+          if ($LASTEXITCODE -ne 0) { throw 'Python version check failed.' }
+          $rustInfo = & rustc -vV
+          if ($LASTEXITCODE -ne 0) { throw 'Rust version check failed.' }
+          $rustInfo | Write-Output
+          if (($rustInfo | Where-Object { $_ -eq 'host: x86_64-pc-windows-msvc' }).Count -eq 0) {
+            throw 'Rust host is not x86_64-pc-windows-msvc.'
+          }
+          cargo --version
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo version check failed.' }
+          $targets = & rustup target list --installed
+          if ($LASTEXITCODE -ne 0 -or $targets -notcontains 'x86_64-pc-windows-msvc') {
+            throw 'Required Rust target is not installed.'
+          }
+          $targets | Write-Output
+          corepack --version
+          if ($LASTEXITCODE -ne 0) { throw 'Corepack version check failed.' }
+
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere)) { throw 'vswhere.exe is missing.' }
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vs) { throw 'MSVC x86/x64 build tools were not found.' }
+          Write-Output "Visual Studio: $vs"
+          $compiler = Get-ChildItem -Path (Join-Path $vs 'VC\Tools\MSVC\*\bin\Hostx64\x64\cl.exe') -File -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $compiler) { throw 'MSVC x64 compiler was not found.' }
+          $clOut = Join-Path $env:RUNNER_TEMP 'jarvis-cl-stdout.txt'
+          $clErr = Join-Path $env:RUNNER_TEMP 'jarvis-cl-stderr.txt'
+          $cl = Start-Process -FilePath $compiler.FullName -ArgumentList '/?' -NoNewWindow -Wait -PassThru -RedirectStandardOutput $clOut -RedirectStandardError $clErr
+          if ($cl.ExitCode -ne 0) { throw "MSVC compiler check failed: $($cl.ExitCode)" }
+          Write-Output "MSVC: $($compiler.FullName)"
+          Get-Content -Path $clErr -TotalCount 2
+
+          $roots = @(
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows Kits\Installed Roots',
+            'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots'
+          )
+          $sdkRoot = $null
+          foreach ($key in $roots) {
+            $value = Get-ItemProperty -LiteralPath $key -Name KitsRoot10 -ErrorAction SilentlyContinue
+            if ($value -and $value.KitsRoot10) { $sdkRoot = $value.KitsRoot10; break }
+          }
+          if (-not $sdkRoot) { throw 'Windows SDK installation root was not found.' }
+          $includeDir = Join-Path $sdkRoot 'Include'
+          if (-not (Test-Path -LiteralPath $includeDir)) { throw 'Windows SDK Include directory was not found.' }
+          $sdk = Get-ChildItem -LiteralPath $includeDir -Directory | Where-Object {
+            (Test-Path -LiteralPath (Join-Path $_.FullName 'um\Windows.h')) -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName 'ucrt\stdio.h')) -and
+            (Test-Path -LiteralPath (Join-Path $sdkRoot "Lib\$($_.Name)\um\x64\kernel32.lib")) -and
+            (Test-Path -LiteralPath (Join-Path $sdkRoot "Lib\$($_.Name)\ucrt\x64\ucrt.lib"))
+          } | Select-Object -First 1
+          if (-not $sdk) { throw 'A complete Windows SDK with x64 headers and libraries was not found.' }
+          Write-Output "Windows SDK: $($sdk.Name) ($sdkRoot)"
+
+      - name: Prepare Corepack and Yarn
+        run: |
+          corepack enable
+          if ($LASTEXITCODE -ne 0) { throw 'Corepack enable failed.' }
+          corepack prepare yarn@4.0.2 --activate
+          if ($LASTEXITCODE -ne 0) { throw 'Yarn preparation failed.' }
+          corepack yarn --version
+          if ($LASTEXITCODE -ne 0) { throw 'Yarn version check failed.' }
+
+      - name: Install isolated test dependencies
+        run: |
+          $testEnv = Join-Path $env:RUNNER_TEMP 'jarvis-ci-tests'
+          python -m venv $testEnv
+          if ($LASTEXITCODE -ne 0) { throw 'Test virtual environment creation failed.' }
+          $testPython = Join-Path $testEnv 'Scripts\python.exe'
+          & $testPython -m pip install -r desktop/core/requirements-desktop.txt 'pytest>=8.0.0' 'pytest-asyncio>=0.24.0' 'pytest-xdist>=3.6.0'
+          if ($LASTEXITCODE -ne 0) { throw 'Test dependency installation failed.' }
+          & $testPython -m pip check
+          if ($LASTEXITCODE -ne 0) { throw 'Test dependencies conflict.' }
+
+      - name: Run isolated SQLite runtime and schema tests
+        working-directory: backend
+        run: |
+          $testPython = Join-Path $env:RUNNER_TEMP 'jarvis-ci-tests\Scripts\python.exe'
+          & $testPython -m unittest -v tests.test_sqlite_runtime tests.test_sqlite_schema
+          if ($LASTEXITCODE -ne 0) { throw 'SQLite runtime or schema tests failed.' }
+
+      - name: Run offline chat, streaming, TTS and API tests
+        env:
+          LITELLM_LOCAL_MODEL_COST_MAP: "True"
+          DO_NOT_TRACK: "1"
+          PYTHONIOENCODING: utf-8
+          EMERGENT_LLM_KEY: ""
+          OPENAI_API_KEY: ""
+        run: |
+          $testPython = Join-Path $env:RUNNER_TEMP 'jarvis-ci-tests\Scripts\python.exe'
+          & $testPython -m pytest -n 0 -v `
+            backend/tests/test_llm_emergent.py `
+            backend/tests/test_tts.py `
+            backend/tests/test_chat_routing.py `
+            backend/tests/test_chat_stream_contract.py `
+            backend/tests/test_diagnostics_tts.py `
+            backend/tests/test_api_contract.py `
+            backend/tests/test_litellm_public_contract.py `
+            backend/tests/test_litellm_shutdown.py `
+            backend/tests/test_model_tracking.py::test_emergent_tracking_does_not_invent_missing_model
+          if ($LASTEXITCODE -ne 0) { throw 'Offline backend tests failed.' }
+
+      - name: Build frontend, Python core and NSIS setup
+        run: |
+          ./desktop/scripts/build-windows.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Windows setup build failed.' }
+
+      - name: Prepare test artifact and checksum
+        run: |
+          $config = Get-Content -Raw 'desktop/src-tauri/tauri.conf.json' | ConvertFrom-Json
+          $path = "desktop/src-tauri/target/release/bundle/nsis/$($config.productName)_$($config.version)_x64-setup.exe"
+          $installer = Get-Item -LiteralPath $path
+          if ($installer.Length -le 0) { throw 'Installer is empty.' }
+          New-Item -ItemType Directory -Force ci-artifacts | Out-Null
+          $name = $installer.Name.Replace(' ', '.')
+          $destination = Join-Path 'ci-artifacts' $name
+          Copy-Item -LiteralPath $installer.FullName -Destination $destination
+          $checksum = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
+          Set-Content -Path 'ci-artifacts/CHECKSUM.txt' -Value "$checksum  $name" -Encoding ascii
+
+      - name: Upload test setup artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ramadan-jarvis-windows-setup
+          name: ramadan-jarvis-windows-test-setup
           path: |
-            release/*.exe
-            release/CHECKSUM.txt
+            ci-artifacts/*.exe
+            ci-artifacts/CHECKSUM.txt
           if-no-files-found: error
-      
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.release.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          files: |
-            release/*.exe
-            release/CHECKSUM.txt
-          fail_on_unmatched_files: true
-          draft: false
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

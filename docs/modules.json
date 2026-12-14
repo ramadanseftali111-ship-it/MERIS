@@ -1,0 +1,2103 @@
+{
+  "generated_from": "main@a4a48c3",
+  "module_count": 66,
+  "note": "Descriptive inventory only; the count is not a target or an architectural requirement.",
+  "layers": {
+    "lib": 28,
+    "lib/hub": 7,
+    "router": 23,
+    "model": 8
+  },
+  "modules": [
+    {
+      "path": "backend/lib/agents_sqlite.py",
+      "module": "lib.agents_sqlite",
+      "layer": "lib",
+      "summary": "SQLite repositories for Windows agents and plugin manifests.",
+      "classes": [
+        "AgentsSQLiteRepository",
+        "PluginsSQLiteRepository"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_agents_plugins_sqlite_repository.py",
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": [
+        "backend/lib/capabilities.py",
+        "backend/lib/hub/engine.py",
+        "backend/routers/actions.py",
+        "backend/routers/agents.py",
+        "backend/routers/ai_agents.py",
+        "backend/routers/hub.py",
+        "backend/routers/plugins.py",
+        "backend/routers/system.py"
+      ]
+    },
+    {
+      "path": "backend/lib/apk.py",
+      "module": "lib.apk",
+      "layer": "lib",
+      "summary": "Reads basic facts from an APK with no extra dependencies: zip sanity + the binary AndroidManifest.xml.",
+      "classes": [],
+      "functions": [
+        "parse_manifest",
+        "inspect_apk"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": [
+        "backend/routers/apks.py"
+      ]
+    },
+    {
+      "path": "backend/lib/apk_sqlite.py",
+      "module": "lib.apk_sqlite",
+      "layer": "lib",
+      "summary": "APK metadata and local filesystem repository; large binaries never enter SQLite.",
+      "classes": [
+        "APKSQLiteRepository"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_apk_sqlite_repository.py"
+      ],
+      "required_by": [
+        "backend/routers/apks.py",
+        "backend/routers/machine.py"
+      ]
+    },
+    {
+      "path": "backend/lib/audit.py",
+      "module": "lib.audit",
+      "layer": "lib",
+      "summary": "Append-only audit trail. Every mutating route calls record(); there is no update/delete API for events.",
+      "classes": [],
+      "functions": [
+        "record"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": [
+        "backend/lib/automation.py",
+        "backend/lib/hub/engine.py",
+        "backend/lib/security.py",
+        "backend/routers/actions.py",
+        "backend/routers/agents.py",
+        "backend/routers/ai.py",
+        "backend/routers/ai_agents.py",
+        "backend/routers/apks.py",
+        "backend/routers/assistant.py",
+        "backend/routers/auth.py",
+        "backend/routers/automations.py",
+        "backend/routers/chat.py",
+        "backend/routers/hub.py",
+        "backend/routers/memory.py",
+        "backend/routers/plugins.py",
+        "backend/routers/settings.py",
+        "backend/routers/tasks.py",
+        "backend/routers/voice_providers.py"
+      ]
+    },
+    {
+      "path": "backend/lib/audit_sqlite.py",
+      "module": "lib.audit_sqlite",
+      "layer": "lib",
+      "summary": "SQLite access for append-only audit events.",
+      "classes": [
+        "AuditSQLiteRepository"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_audit_sqlite_repository.py"
+      ],
+      "required_by": [
+        "backend/lib/audit.py",
+        "backend/routers/audit.py",
+        "backend/routers/security.py",
+        "backend/routers/system.py"
+      ]
+    },
+    {
+      "path": "backend/lib/auth_sqlite.py",
+      "module": "lib.auth_sqlite",
+      "layer": "lib",
+      "summary": "Standalone SQLite repository for auth data.",
+      "classes": [
+        "SessionValidation",
+        "AuthSQLiteRepository"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_auth_sqlite_repository.py"
+      ],
+      "required_by": [
+        "backend/lib/auth_store.py"
+      ]
+    },
+    {
+      "path": "backend/lib/auth_store.py",
+      "module": "lib.auth_store",
+      "layer": "lib",
+      "summary": "Opt-in SQLite auth store during the desktop database transition.",
+      "classes": [],
+      "functions": [
+        "get_auth_repository",
+        "cleanup_auth_loop"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_auth_sqlite_repository.py",
+        "backend/tests/test_model_tracking.py",
+        "backend/tests/test_settings_sqlite_repository.py",
+        "backend/tests/test_sqlite_security_integration.py",
+        "backend/tests/test_tscheck_active_session_counter.py"
+      ],
+      "required_by": [
+        "backend/lib/audit.py",
+        "backend/lib/automation.py",
+        "backend/lib/capabilities.py",
+        "backend/lib/diagnostics.py",
+        "backend/lib/hub/engine.py",
+        "backend/lib/hub/handlers.py",
+        "backend/lib/hub/orchestrator.py",
+        "backend/lib/hub/webhook_guard.py",
+        "backend/lib/model_router.py",
+        "backend/lib/model_tracker.py",
+        "backend/lib/security.py",
+        "backend/lib/settings_store.py",
+        "backend/routers/actions.py",
+        "backend/routers/agents.py",
+        "backend/routers/ai.py",
+        "backend/routers/ai_agents.py",
+        "backend/routers/apks.py",
+        "backend/routers/assistant.py",
+        "backend/routers/audit.py",
+        "backend/routers/auth.py",
+        "backend/routers/automations.py",
+        "backend/routers/chat.py",
+        "backend/routers/hub.py",
+        "backend/routers/machine.py",
+        "backend/routers/memory.py",
+        "backend/routers/meta.py",
+        "backend/routers/plugins.py",
+        "backend/routers/security.py",
+        "backend/routers/settings.py",
+        "backend/routers/system.py",
+        "backend/routers/tasks.py",
+        "backend/routers/voice_providers.py"
+      ]
+    },
+    {
+      "path": "backend/lib/automation.py",
+      "module": "lib.automation",
+      "layer": "lib",
+      "summary": "Recurring automations: compute the next run and turn due automations into real tasks.",
+      "classes": [],
+      "functions": [
+        "next_run",
+        "create_task_for",
+        "run_due",
+        "run_due_safely"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": [
+        "backend/lib/diagnostics.py",
+        "backend/routers/automations.py",
+        "backend/routers/system.py"
+      ]
+    },
+    {
+      "path": "backend/lib/capabilities.py",
+      "module": "lib.capabilities",
+      "layer": "lib",
+      "summary": "Central capability registry. Every module registers what it can do with a resolver that reads the REAL state",
+      "classes": [
+        "Capability"
+      ],
+      "functions": [
+        "capability",
+        "static",
+        "catalog",
+        "spoken_guide",
+        "prompt_summary"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": [
+        "backend/routers/agents.py",
+        "backend/routers/apks.py",
+        "backend/routers/assistant.py",
+        "backend/routers/automations.py",
+        "backend/routers/capabilities.py",
+        "backend/routers/chat.py",
+        "backend/routers/hub.py",
+        "backend/routers/machine.py",
+        "backend/routers/tasks.py",
+        "backend/routers/voice_providers.py"
+      ]
+    },
+    {
+      "path": "backend/lib/config.py",
+      "module": "lib.config",
+      "layer": "lib",
+      "summary": "Runtime settings shared by every deployment of the same code base.",
+      "classes": [],
+      "functions": [
+        "mode",
+        "is_desktop",
+        "trust_proxy",
+        "cookie_secure"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": [
+        "backend/lib/security.py",
+        "backend/routers/auth.py",
+        "backend/routers/meta.py",
+        "backend/routers/settings.py"
+      ]
+    },
+    {
+      "path": "backend/lib/core_sqlite.py",
+      "module": "lib.core_sqlite",
+      "layer": "lib",
+      "summary": "SQLite repositories for actions, chat, AI agent profiles and voice providers.",
+      "classes": [
+        "ActionsSQLiteRepository",
+        "ChatSQLiteRepository",
+        "AIAgentsSQLiteRepository",
+        "StatusChecksSQLiteRepository",
+        "DiagnosticRunsSQLiteRepository",
+        "ModelUsageSQLiteRepository",
+        "AssistantPendingSQLiteRepository",
+        "VoiceProvidersSQLiteRepository"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_core_sqlite_repository.py",
+        "backend/tests/test_model_tracking.py",
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": [
+        "backend/lib/model_tracker.py",
+        "backend/routers/actions.py",
+        "backend/routers/ai.py",
+        "backend/routers/ai_agents.py",
+        "backend/routers/assistant.py",
+        "backend/routers/chat.py",
+        "backend/routers/machine.py",
+        "backend/routers/system.py",
+        "backend/routers/voice_providers.py"
+      ]
+    },
+    {
+      "path": "backend/lib/data_sqlite.py",
+      "module": "lib.data_sqlite",
+      "layer": "lib",
+      "summary": "SQLite repositories for automation, memory and AI model data.",
+      "classes": [
+        "AutomationSQLiteRepository",
+        "MemorySQLiteRepository",
+        "AIProvidersSQLiteRepository"
+      ],
+      "functions": [
+        "text"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_data_sqlite_repositories.py",
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": [
+        "backend/lib/automation.py",
+        "backend/lib/diagnostics.py",
+        "backend/lib/hub/handlers.py",
+        "backend/lib/hub/orchestrator.py",
+        "backend/lib/model_router.py",
+        "backend/routers/ai.py",
+        "backend/routers/ai_agents.py",
+        "backend/routers/assistant.py",
+        "backend/routers/automations.py",
+        "backend/routers/chat.py",
+        "backend/routers/machine.py",
+        "backend/routers/memory.py"
+      ]
+    },
+    {
+      "path": "backend/lib/dates.py",
+      "module": "lib.dates",
+      "layer": "lib",
+      "summary": "Server-side date helpers. The pod clock is UTC — anchor \"today\" here, never in the browser.",
+      "classes": [],
+      "functions": [
+        "today_iso"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": [
+        "backend/routers/chat.py",
+        "backend/routers/system.py"
+      ]
+    },
+    {
+      "path": "backend/lib/desktop.py",
+      "module": "lib.desktop",
+      "layer": "lib",
+      "summary": "Desktop-only wiring, applied by desktop/core/jarvis_core.py before the server starts.",
+      "classes": [],
+      "functions": [
+        "restrict_hosts",
+        "attach_frontend"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": []
+    },
+    {
+      "path": "backend/lib/diagnostics.py",
+      "module": "lib.diagnostics",
+      "layer": "lib",
+      "summary": "Real self-checks for JARVIS. Every check performs an actual operation (LLM call, TTS synthesis, DB round-trip,",
+      "classes": [],
+      "functions": [
+        "run_checks"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": [
+        "backend/routers/assistant.py"
+      ]
+    },
+    {
+      "path": "backend/lib/elevenlabs.py",
+      "module": "lib.elevenlabs",
+      "layer": "lib",
+      "summary": "ElevenLabs over plain REST (httpx). The key is the admin's, stored Fernet-encrypted in Mongo (never returned).",
+      "classes": [
+        "ElevenError"
+      ],
+      "functions": [
+        "list_voices",
+        "synthesize"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_tts.py"
+      ],
+      "required_by": [
+        "backend/routers/machine.py",
+        "backend/routers/voice_providers.py"
+      ]
+    },
+    {
+      "path": "backend/lib/hub_sqlite.py",
+      "module": "lib.hub_sqlite",
+      "layer": "lib",
+      "summary": "SQLite repository for Hub state, queues and audit-like activity records.",
+      "classes": [
+        "HubSQLiteRepository"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_hub_sqlite_repository.py"
+      ],
+      "required_by": [
+        "backend/lib/hub/engine.py",
+        "backend/lib/hub/handlers.py",
+        "backend/lib/hub/orchestrator.py",
+        "backend/lib/hub/webhook_guard.py",
+        "backend/routers/hub.py"
+      ]
+    },
+    {
+      "path": "backend/lib/llm.py",
+      "module": "lib.llm",
+      "layer": "lib",
+      "summary": "One completion call for every provider kind (Emergent universal key, OpenAI, RouteLLM, custom OpenAI-compatible).",
+      "classes": [
+        "LlmError"
+      ],
+      "functions": [
+        "emergent_key",
+        "provider_key",
+        "complete",
+        "complete_ex",
+        "stream_complete"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_model_tracking.py"
+      ],
+      "required_by": [
+        "backend/lib/diagnostics.py",
+        "backend/lib/hub/handlers.py",
+        "backend/lib/hub/orchestrator.py",
+        "backend/lib/model_router.py",
+        "backend/lib/model_tracker.py",
+        "backend/routers/ai.py",
+        "backend/routers/assistant.py",
+        "backend/routers/chat.py",
+        "backend/routers/machine.py"
+      ]
+    },
+    {
+      "path": "backend/lib/model_router.py",
+      "module": "lib.model_router",
+      "layer": "lib",
+      "summary": "Central AI model router: every chat message is classified into a task and answered by that task's model.",
+      "classes": [],
+      "functions": [
+        "classify",
+        "route_status",
+        "candidates"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_model_tracking.py"
+      ],
+      "required_by": [
+        "backend/lib/hub/handlers.py",
+        "backend/lib/hub/orchestrator.py",
+        "backend/lib/model_tracker.py",
+        "backend/routers/ai.py",
+        "backend/routers/chat.py"
+      ]
+    },
+    {
+      "path": "backend/lib/model_tracker.py",
+      "module": "lib.model_tracker",
+      "layer": "lib",
+      "summary": "Live model tracking: which AI model REALLY produced each answer, as reported by the provider's own response.",
+      "classes": [],
+      "functions": [
+        "is_model_question",
+        "served_name",
+        "record",
+        "active",
+        "answer_model_question"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_model_tracking.py"
+      ],
+      "required_by": [
+        "backend/lib/llm.py",
+        "backend/routers/assistant.py",
+        "backend/routers/chat.py"
+      ]
+    },
+    {
+      "path": "backend/lib/redact.py",
+      "module": "lib.redact",
+      "layer": "lib",
+      "summary": "Detects passwords / API keys typed into the command bar and masks them BEFORE any external model call or storage.",
+      "classes": [],
+      "functions": [
+        "redact"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": [
+        "backend/lib/hub/handlers.py",
+        "backend/lib/hub/orchestrator.py",
+        "backend/routers/assistant.py",
+        "backend/routers/chat.py",
+        "backend/routers/hub.py"
+      ]
+    },
+    {
+      "path": "backend/lib/secrets_box.py",
+      "module": "lib.secrets_box",
+      "layer": "lib",
+      "summary": "Encryption for API keys entered in the Settings Center.",
+      "classes": [],
+      "functions": [
+        "encryption_ready",
+        "encrypt",
+        "decrypt",
+        "mask",
+        "scrub"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": [
+        "backend/lib/diagnostics.py",
+        "backend/lib/elevenlabs.py",
+        "backend/lib/hub/connectors.py",
+        "backend/lib/hub/engine.py",
+        "backend/lib/llm.py",
+        "backend/routers/ai.py",
+        "backend/routers/hub.py",
+        "backend/routers/machine.py",
+        "backend/routers/settings.py",
+        "backend/routers/voice_providers.py"
+      ]
+    },
+    {
+      "path": "backend/lib/security.py",
+      "module": "lib.security",
+      "layer": "lib",
+      "summary": "Sessions, password hashing, CSRF, origin policy, brute-force throttling and role checks.",
+      "classes": [],
+      "functions": [
+        "idle_minutes",
+        "max_hours",
+        "sha256",
+        "hash_password",
+        "verify_password",
+        "client_ip",
+        "allowed_origins",
+        "origin_allowed",
+        "actor_name",
+        "public_user",
+        "create_session",
+        "load_session",
+        "require_session",
+        "require_user",
+        "require_admin",
+        "login_locked",
+        "note_failure",
+        "clear_failures",
+        "ensure_admin"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_sqlite_security_integration.py",
+        "backend/tests/test_tscheck_active_session_counter.py"
+      ],
+      "required_by": [
+        "backend/lib/auth_store.py",
+        "backend/routers/actions.py",
+        "backend/routers/agents.py",
+        "backend/routers/ai.py",
+        "backend/routers/ai_agents.py",
+        "backend/routers/apks.py",
+        "backend/routers/assistant.py",
+        "backend/routers/auth.py",
+        "backend/routers/automations.py",
+        "backend/routers/capabilities.py",
+        "backend/routers/chat.py",
+        "backend/routers/hub.py",
+        "backend/routers/machine.py",
+        "backend/routers/memory.py",
+        "backend/routers/plugins.py",
+        "backend/routers/security.py",
+        "backend/routers/settings.py",
+        "backend/routers/system.py",
+        "backend/routers/voice_providers.py"
+      ]
+    },
+    {
+      "path": "backend/lib/settings_sqlite.py",
+      "module": "lib.settings_sqlite",
+      "layer": "lib",
+      "summary": "SQLite storage for user and system settings sections.",
+      "classes": [
+        "SettingsSQLiteRepository"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_settings_sqlite_repository.py"
+      ],
+      "required_by": [
+        "backend/lib/settings_store.py",
+        "backend/routers/ai.py"
+      ]
+    },
+    {
+      "path": "backend/lib/settings_store.py",
+      "module": "lib.settings_store",
+      "layer": "lib",
+      "summary": "Read/write helpers for user + system settings. Missing fields fall back to the model defaults.",
+      "classes": [],
+      "functions": [
+        "get_system",
+        "set_system_section",
+        "get_user",
+        "set_user_section"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_settings_sqlite_repository.py"
+      ],
+      "required_by": [
+        "backend/lib/diagnostics.py",
+        "backend/lib/hub/handlers.py",
+        "backend/lib/hub/orchestrator.py",
+        "backend/lib/model_router.py",
+        "backend/lib/model_tracker.py",
+        "backend/routers/actions.py",
+        "backend/routers/ai.py",
+        "backend/routers/assistant.py",
+        "backend/routers/chat.py",
+        "backend/routers/machine.py",
+        "backend/routers/settings.py"
+      ]
+    },
+    {
+      "path": "backend/lib/sqlite_runtime.py",
+      "module": "lib.sqlite_runtime",
+      "layer": "lib",
+      "summary": "Standalone SQLite runtime for the Windows desktop migration.",
+      "classes": [
+        "SQLiteRuntimeError",
+        "UnsupportedSQLiteRuntime",
+        "SQLiteRuntime"
+      ],
+      "functions": [
+        "default_sqlite_path"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_agents_plugins_sqlite_repository.py",
+        "backend/tests/test_apk_sqlite_repository.py",
+        "backend/tests/test_audit_sqlite_repository.py",
+        "backend/tests/test_auth_sqlite_repository.py",
+        "backend/tests/test_core_sqlite_repository.py",
+        "backend/tests/test_data_sqlite_repositories.py",
+        "backend/tests/test_hub_sqlite_repository.py",
+        "backend/tests/test_settings_sqlite_repository.py",
+        "backend/tests/test_sqlite_runtime.py",
+        "backend/tests/test_sqlite_schema.py",
+        "backend/tests/test_tasks_sqlite_repository.py"
+      ],
+      "required_by": [
+        "backend/lib/agents_sqlite.py",
+        "backend/lib/apk_sqlite.py",
+        "backend/lib/audit_sqlite.py",
+        "backend/lib/auth_sqlite.py",
+        "backend/lib/auth_store.py",
+        "backend/lib/core_sqlite.py",
+        "backend/lib/data_sqlite.py",
+        "backend/lib/hub_sqlite.py",
+        "backend/lib/settings_sqlite.py",
+        "backend/lib/sqlite_schema.py",
+        "backend/lib/tasks_sqlite.py"
+      ]
+    },
+    {
+      "path": "backend/lib/sqlite_schema.py",
+      "module": "lib.sqlite_schema",
+      "layer": "lib",
+      "summary": "SQLite schema migration and TTL cleanup for the desktop migration.",
+      "classes": [
+        "SQLiteSchemaError"
+      ],
+      "functions": [
+        "default_schema_path",
+        "apply_schema",
+        "table_names",
+        "column_names",
+        "verify_schema",
+        "apply_source_indexes",
+        "verify_source_indexes",
+        "utc_now",
+        "cleanup_ttl"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_agents_plugins_sqlite_repository.py",
+        "backend/tests/test_apk_sqlite_repository.py",
+        "backend/tests/test_audit_sqlite_repository.py",
+        "backend/tests/test_auth_sqlite_repository.py",
+        "backend/tests/test_core_sqlite_repository.py",
+        "backend/tests/test_data_sqlite_repositories.py",
+        "backend/tests/test_hub_sqlite_repository.py",
+        "backend/tests/test_settings_sqlite_repository.py",
+        "backend/tests/test_sqlite_schema.py",
+        "backend/tests/test_tasks_sqlite_repository.py"
+      ],
+      "required_by": [
+        "backend/lib/auth_store.py"
+      ]
+    },
+    {
+      "path": "backend/lib/tasks_sqlite.py",
+      "module": "lib.tasks_sqlite",
+      "layer": "lib",
+      "summary": "SQLite access for application tasks.",
+      "classes": [
+        "TasksSQLiteRepository"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_tasks_sqlite_repository.py"
+      ],
+      "required_by": [
+        "backend/lib/automation.py",
+        "backend/routers/chat.py",
+        "backend/routers/memory.py",
+        "backend/routers/system.py",
+        "backend/routers/tasks.py"
+      ]
+    },
+    {
+      "path": "backend/lib/hub/catalog.py",
+      "module": "lib.hub.catalog",
+      "layer": "lib/hub",
+      "summary": "Static registry of platforms (cards), their connection fields, and the expert agents with their operations.",
+      "classes": [],
+      "functions": [
+        "F",
+        "O",
+        "admin_only",
+        "op_def",
+        "default_instructions"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_hub_sqlite_repository.py"
+      ],
+      "required_by": [
+        "backend/lib/hub/engine.py",
+        "backend/lib/hub/handlers.py",
+        "backend/lib/hub/orchestrator.py",
+        "backend/routers/hub.py"
+      ]
+    },
+    {
+      "path": "backend/lib/hub/connectors.py",
+      "module": "lib.hub.connectors",
+      "layer": "lib/hub",
+      "summary": "Connection engine: API connector (httpx), platform connectors, OAuth 2.0 manager, browser automation worker.",
+      "classes": [
+        "ConnectorError",
+        "NeedsUser"
+      ],
+      "functions": [
+        "call",
+        "guard_browser",
+        "shopify_test",
+        "shopify_orders",
+        "shopify_products",
+        "shopify_customers",
+        "shopify_cancel",
+        "woo_test",
+        "woo_orders",
+        "woo_products",
+        "woo_customers",
+        "woo_cancel",
+        "woo_refund",
+        "trendyol_orders",
+        "trendyol_test",
+        "hepsiburada_orders",
+        "hepsiburada_test",
+        "meta_test",
+        "ig_posts",
+        "ig_comments",
+        "fb_posts",
+        "fb_comments",
+        "meta_campaigns",
+        "wa_test",
+        "wa_send",
+        "ig_send",
+        "fb_send",
+        "yt_test",
+        "yt_posts",
+        "yt_comments",
+        "stripe_test",
+        "stripe_payments",
+        "site_orders",
+        "site_test",
+        "rest_test",
+        "browser_ready",
+        "browser_inspect",
+        "browser_read",
+        "oauth_authorize_url",
+        "oauth_exchange",
+        "live_ops",
+        "redirect_join",
+        "basic"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_hub_security.py"
+      ],
+      "required_by": [
+        "backend/lib/hub/engine.py",
+        "backend/lib/hub/handlers.py",
+        "backend/routers/hub.py"
+      ]
+    },
+    {
+      "path": "backend/lib/hub/engine.py",
+      "module": "lib.hub.engine",
+      "layer": "lib/hub",
+      "summary": "Hub engine: Agent Registry/Manager, Connection Manager, Credential Vault, Permission Manager, Task Queue + background",
+      "classes": [
+        "HubError"
+      ],
+      "functions": [
+        "log",
+        "seal",
+        "unseal",
+        "get_conn",
+        "desktop_online",
+        "conn_state",
+        "save_connection",
+        "test_connection",
+        "disconnect",
+        "ensure_agents",
+        "get_agent",
+        "runnable",
+        "environment_for",
+        "validate_input",
+        "enqueue",
+        "decide",
+        "expire_approvals",
+        "remember",
+        "recent_memory",
+        "note_handoff",
+        "finish",
+        "run_task",
+        "schedule_tick",
+        "recover",
+        "worker_loop",
+        "worker_heartbeat",
+        "wait_for",
+        "public_task"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_hub_sqlite_repository.py"
+      ],
+      "required_by": [
+        "backend/lib/hub/handlers.py",
+        "backend/lib/hub/orchestrator.py",
+        "backend/routers/hub.py"
+      ]
+    },
+    {
+      "path": "backend/lib/hub/handlers.py",
+      "module": "lib.hub.handlers",
+      "layer": "lib/hub",
+      "summary": "Expert agent handlers: what each operation REALLY does, using live connectors, peer agents and the AI model.",
+      "classes": [
+        "Ctx"
+      ],
+      "functions": [
+        "orders_check",
+        "orders_lookup",
+        "products_read",
+        "customers_read",
+        "write_op",
+        "content_analyze",
+        "comments_review",
+        "inbox_check",
+        "content_draft",
+        "campaigns_analyze",
+        "budget_recommend",
+        "answer_order_question",
+        "customers_summary",
+        "shipments_prepare",
+        "invoices_check",
+        "payments_reconcile",
+        "site_inspect",
+        "panel_read",
+        "summarize_page",
+        "finalize_desktop",
+        "execute"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_hub_sqlite_repository.py"
+      ],
+      "required_by": [
+        "backend/lib/hub/engine.py",
+        "backend/routers/hub.py"
+      ]
+    },
+    {
+      "path": "backend/lib/hub/netguard.py",
+      "module": "lib.hub.netguard",
+      "layer": "lib/hub",
+      "summary": "SSRF guard for every server-side fetch made by the App Hub (API connector, webhooks' follow-ups, Playwright).",
+      "classes": [
+        "BlockedURL",
+        "SafeTarget",
+        "GuardProxy"
+      ],
+      "functions": [
+        "test_allow_env_set",
+        "ip_is_public",
+        "parse",
+        "resolve_public",
+        "pinned_url",
+        "host_header"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_hub_security.py"
+      ],
+      "required_by": [
+        "backend/lib/hub/connectors.py",
+        "backend/lib/hub/engine.py",
+        "backend/routers/hub.py"
+      ]
+    },
+    {
+      "path": "backend/lib/hub/orchestrator.py",
+      "module": "lib.hub.orchestrator",
+      "layer": "lib/hub",
+      "summary": "Main JARVIS as orchestrator: understands the request, picks expert agents + operations, dispatches them through the",
+      "classes": [],
+      "functions": [
+        "is_hub_request",
+        "rule_plan",
+        "ai_plan",
+        "report",
+        "orchestrate"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": [
+        "backend/routers/hub.py"
+      ]
+    },
+    {
+      "path": "backend/lib/hub/webhook_guard.py",
+      "module": "lib.hub.webhook_guard",
+      "layer": "lib/hub",
+      "summary": "Webhook freshness + replay guard. Runs only AFTER the platform's own HMAC signature has been verified.",
+      "classes": [
+        "Rejected"
+      ],
+      "functions": [
+        "parse_ts",
+        "extract",
+        "check",
+        "first_delivery"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_hub_security.py"
+      ],
+      "required_by": [
+        "backend/routers/hub.py"
+      ]
+    },
+    {
+      "path": "backend/routers/actions.py",
+      "module": "routers.actions",
+      "layer": "router",
+      "summary": "Safe action proposals + explicit user approval.",
+      "classes": [],
+      "functions": [
+        "ttl_minutes",
+        "expire_stale",
+        "load",
+        "create_action",
+        "list_actions",
+        "get_action",
+        "decide_action"
+      ],
+      "prefixes": [
+        "/actions"
+      ],
+      "endpoints": [
+        "GET ",
+        "GET /{action_id}",
+        "POST ",
+        "POST /{action_id}/decision"
+      ],
+      "tests": [
+        "backend/tests/test_tscheck_audit_and_approval_identity.py"
+      ],
+      "required_by": [
+        "backend/lib/diagnostics.py",
+        "backend/routers/settings.py"
+      ]
+    },
+    {
+      "path": "backend/routers/agents.py",
+      "module": "routers.agents",
+      "layer": "router",
+      "summary": "Windows agent registry + heartbeat. Phase 1 only tracks presence; it never sends commands to a machine.",
+      "classes": [],
+      "functions": [
+        "offline_after_seconds",
+        "to_view",
+        "online_cutoff",
+        "create_enrollment",
+        "register_agent",
+        "heartbeat",
+        "revoke_agent",
+        "rotate_agent_token",
+        "list_agents",
+        "get_agent"
+      ],
+      "prefixes": [
+        "/agents"
+      ],
+      "endpoints": [
+        "GET ",
+        "GET /{agent_id}",
+        "POST /enrollments",
+        "POST /register",
+        "POST /{agent_id}/heartbeat",
+        "POST /{agent_id}/revoke",
+        "POST /{agent_id}/rotate-token"
+      ],
+      "tests": [
+        "backend/tests/test_security_phase2.py",
+        "backend/tests/test_sqlite_security_integration.py",
+        "backend/tests/test_tscheck_audit_and_approval_identity.py"
+      ],
+      "required_by": [
+        "backend/lib/hub/engine.py",
+        "backend/routers/ai_agents.py",
+        "backend/routers/system.py"
+      ]
+    },
+    {
+      "path": "backend/routers/ai.py",
+      "module": "routers.ai",
+      "layer": "router",
+      "summary": "AI provider registry (OpenAI, Abacus RouteLLM, Emergent universal key, custom OpenAI-compatible APIs).",
+      "classes": [],
+      "functions": [
+        "ensure_ai_providers",
+        "to_public",
+        "load",
+        "overview",
+        "create_provider",
+        "update_provider",
+        "delete_provider",
+        "test_provider",
+        "set_default",
+        "get_routing",
+        "put_routing",
+        "classify_preview"
+      ],
+      "prefixes": [
+        "/ai"
+      ],
+      "endpoints": [
+        "DELETE /providers/{provider_id}",
+        "GET /overview",
+        "GET /routing",
+        "GET /routing/classify",
+        "PATCH /providers/{provider_id}",
+        "POST /providers",
+        "POST /providers/{provider_id}/test",
+        "PUT /default",
+        "PUT /routing"
+      ],
+      "tests": [
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": [
+        "backend/routers/assistant.py"
+      ]
+    },
+    {
+      "path": "backend/routers/ai_agents.py",
+      "module": "routers.ai_agents",
+      "layer": "router",
+      "summary": "AI agent profiles (definitions only — no execution engine yet) + live stats for registered Windows agents.",
+      "classes": [],
+      "functions": [
+        "list_agents",
+        "machine_stats",
+        "create_agent",
+        "update_agent",
+        "delete_agent"
+      ],
+      "prefixes": [
+        "/ai-agents"
+      ],
+      "endpoints": [
+        "DELETE /{agent_id}",
+        "GET ",
+        "GET /machines",
+        "PATCH /{agent_id}",
+        "POST "
+      ],
+      "tests": [
+        "backend/tests/test_security_phase2.py",
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": []
+    },
+    {
+      "path": "backend/routers/apks.py",
+      "module": "routers.apks",
+      "layer": "router",
+      "summary": "APK file library stored in SQLite metadata and local files outside SQLite.",
+      "classes": [],
+      "functions": [
+        "list_apks",
+        "upload_apk",
+        "download_apk",
+        "update_apk",
+        "delete_apk"
+      ],
+      "prefixes": [
+        "/apks"
+      ],
+      "endpoints": [
+        "DELETE /{apk_id}",
+        "GET ",
+        "GET /{apk_id}/download",
+        "PATCH /{apk_id}",
+        "POST "
+      ],
+      "tests": [
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": []
+    },
+    {
+      "path": "backend/routers/assistant.py",
+      "module": "routers.assistant",
+      "layer": "router",
+      "summary": "JARVIS manages its own settings from natural language, with server-side authorization, and audits itself.",
+      "classes": [],
+      "functions": [
+        "is_diagnostic_question",
+        "allowed",
+        "classify",
+        "apply_op",
+        "command",
+        "list_pending",
+        "confirm",
+        "cancel",
+        "diagnostics",
+        "latest"
+      ],
+      "prefixes": [
+        "/assistant"
+      ],
+      "endpoints": [
+        "GET /diagnostics/latest",
+        "GET /pending",
+        "POST /command",
+        "POST /diagnostics",
+        "POST /pending/{pending_id}/cancel",
+        "POST /pending/{pending_id}/confirm"
+      ],
+      "tests": [
+        "backend/tests/test_model_tracking.py"
+      ],
+      "required_by": []
+    },
+    {
+      "path": "backend/routers/audit.py",
+      "module": "routers.audit",
+      "layer": "router",
+      "summary": "",
+      "classes": [],
+      "functions": [
+        "list_audit"
+      ],
+      "prefixes": [
+        "/audit"
+      ],
+      "endpoints": [
+        "GET "
+      ],
+      "tests": [
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": []
+    },
+    {
+      "path": "backend/routers/auth.py",
+      "module": "routers.auth",
+      "layer": "router",
+      "summary": "Login / logout / session info / password change, plus admin user management.",
+      "classes": [],
+      "functions": [
+        "login",
+        "logout",
+        "setup_status",
+        "first_run_setup",
+        "me",
+        "change_password",
+        "list_users",
+        "create_user",
+        "set_user_disabled"
+      ],
+      "prefixes": [],
+      "endpoints": [
+        "GET /auth/me",
+        "GET /auth/setup",
+        "GET /users",
+        "PATCH /users/{user_id}",
+        "POST /auth/login",
+        "POST /auth/logout",
+        "POST /auth/password",
+        "POST /auth/setup",
+        "POST /users"
+      ],
+      "tests": [
+        "backend/tests/test_desktop_core.py",
+        "backend/tests/test_hub_security.py",
+        "backend/tests/test_security_phase2.py",
+        "backend/tests/test_sqlite_security_integration.py",
+        "backend/tests/test_tscheck_active_session_counter.py",
+        "backend/tests/test_tscheck_audit_and_approval_identity.py",
+        "backend/tests/test_tscheck_password_change.py",
+        "backend/tests/test_tscheck_security_feed.py",
+        "backend/tests/test_tscheck_user_management.py"
+      ],
+      "required_by": []
+    },
+    {
+      "path": "backend/routers/automations.py",
+      "module": "routers.automations",
+      "layer": "router",
+      "summary": "Recurring automations that add tasks to the task list when due, plus the platform cron webhook.",
+      "classes": [],
+      "functions": [
+        "list_automations",
+        "list_runs",
+        "create_automation",
+        "replace_automation",
+        "set_enabled",
+        "run_now",
+        "delete_automation",
+        "cron_automations"
+      ],
+      "prefixes": [
+        "/automations",
+        "/cron"
+      ],
+      "endpoints": [
+        "DELETE /{automation_id}",
+        "GET ",
+        "GET /runs",
+        "PATCH /{automation_id}/enabled",
+        "POST ",
+        "POST /automations",
+        "POST /{automation_id}/run",
+        "PUT /{automation_id}"
+      ],
+      "tests": [
+        "backend/tests/test_hub_security.py",
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": [
+        "backend/routers/assistant.py"
+      ]
+    },
+    {
+      "path": "backend/routers/capabilities.py",
+      "module": "routers.capabilities",
+      "layer": "router",
+      "summary": "GET /api/capability-registry — the live capability catalog for the signed-in user (role-aware).",
+      "classes": [],
+      "functions": [
+        "list_capabilities",
+        "guide"
+      ],
+      "prefixes": [
+        "/capability-registry"
+      ],
+      "endpoints": [
+        "GET ",
+        "GET /guide"
+      ],
+      "tests": [],
+      "required_by": []
+    },
+    {
+      "path": "backend/routers/chat.py",
+      "module": "routers.chat",
+      "layer": "router",
+      "summary": "Real JARVIS chat on the default model, with persistent conversation history and automatic long-term memory.",
+      "classes": [],
+      "functions": [
+        "tr_lower",
+        "keywords",
+        "recall",
+        "resolve_default",
+        "chat_status",
+        "active_model",
+        "build_system",
+        "chat",
+        "chat_stream",
+        "greeting",
+        "history",
+        "recall_preview",
+        "delete_message",
+        "clear_history"
+      ],
+      "prefixes": [
+        "/chat"
+      ],
+      "endpoints": [
+        "DELETE /history",
+        "DELETE /history/{message_id}",
+        "GET /history",
+        "GET /model",
+        "GET /recall",
+        "GET /status",
+        "POST ",
+        "POST /greeting",
+        "POST /stream"
+      ],
+      "tests": [
+        "backend/tests/test_model_tracking.py",
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": [
+        "backend/lib/diagnostics.py",
+        "backend/lib/model_tracker.py",
+        "backend/routers/assistant.py",
+        "backend/routers/system.py"
+      ]
+    },
+    {
+      "path": "backend/routers/desktop_release.py",
+      "module": "routers.desktop_release",
+      "layer": "router",
+      "summary": "Windows desktop app release channel (public, no session: the app checks before anyone signs in).",
+      "classes": [],
+      "functions": [
+        "latest_version",
+        "release_for_version",
+        "download_installer"
+      ],
+      "prefixes": [
+        "/desktop"
+      ],
+      "endpoints": [
+        "GET /download",
+        "GET /releases/{version}",
+        "GET /version"
+      ],
+      "tests": [
+        "backend/tests/test_desktop_release.py",
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": []
+    },
+    {
+      "path": "backend/routers/hub.py",
+      "module": "routers.hub",
+      "layer": "router",
+      "summary": "Uygulama Merkezi + Uzman Ajan Yönetim Merkezi API.",
+      "classes": [],
+      "functions": [
+        "platforms",
+        "categories",
+        "platform",
+        "save_connection",
+        "test_connection",
+        "disconnect",
+        "make_webhook",
+        "oauth_start",
+        "oauth_callback",
+        "webhook_verify",
+        "webhook_receive",
+        "events",
+        "agents",
+        "agent",
+        "update_agent",
+        "control_agent",
+        "agent_memory",
+        "clear_memory",
+        "tasks",
+        "create_task",
+        "cancel_task",
+        "approvals",
+        "decide",
+        "activity",
+        "errors",
+        "handoffs",
+        "health",
+        "security_check",
+        "environments",
+        "orchestrate_route",
+        "runs",
+        "desktop_claim",
+        "desktop_progress",
+        "desktop_result"
+      ],
+      "prefixes": [
+        "/hub",
+        "/hub/desktop"
+      ],
+      "endpoints": [
+        "DELETE /agents/{slug}/memory",
+        "DELETE /platforms/{slug}/connection",
+        "GET /activity",
+        "GET /agents",
+        "GET /agents/{slug}",
+        "GET /agents/{slug}/memory",
+        "GET /approvals",
+        "GET /categories",
+        "GET /environments",
+        "GET /errors",
+        "GET /events",
+        "GET /handoffs",
+        "GET /health",
+        "GET /oauth/callback",
+        "GET /platforms",
+        "GET /platforms/{slug}",
+        "GET /runs",
+        "GET /security-check",
+        "GET /tasks",
+        "GET /webhooks/{slug}/{token}",
+        "PATCH /agents/{slug}",
+        "POST /agents/{slug}/control",
+        "POST /approvals/{approval_id}/decision",
+        "POST /orchestrate",
+        "POST /platforms/{slug}/oauth/start",
+        "POST /platforms/{slug}/test",
+        "POST /platforms/{slug}/webhook",
+        "POST /tasks",
+        "POST /tasks/{task_id}/cancel",
+        "POST /webhooks/{slug}/{token}",
+        "POST /{agent_id}/claim",
+        "POST /{agent_id}/tasks/{task_id}/progress",
+        "POST /{agent_id}/tasks/{task_id}/result",
+        "PUT /platforms/{slug}/connection"
+      ],
+      "tests": [
+        "backend/tests/test_desktop_core.py",
+        "backend/tests/test_hub_security.py",
+        "backend/tests/test_security_phase2.py",
+        "backend/tests/test_sqlite_security_integration.py",
+        "backend/tests/test_tscheck_active_session_counter.py",
+        "backend/tests/test_tscheck_audit_and_approval_identity.py",
+        "backend/tests/test_tscheck_security_feed.py"
+      ],
+      "required_by": []
+    },
+    {
+      "path": "backend/routers/machine.py",
+      "module": "routers.machine",
+      "layer": "router",
+      "summary": "Natural Turkish speech via OpenAI TTS (Emergent universal key) + machine hardware/storage readings.",
+      "classes": [],
+      "functions": [
+        "tts",
+        "hardware",
+        "storage"
+      ],
+      "prefixes": [],
+      "endpoints": [
+        "GET /machine/hardware",
+        "GET /machine/storage",
+        "POST /tts"
+      ],
+      "tests": [
+        "backend/tests/test_sqlite_security_integration.py",
+        "backend/tests/test_tts.py"
+      ],
+      "required_by": [
+        "backend/lib/diagnostics.py"
+      ]
+    },
+    {
+      "path": "backend/routers/memory.py",
+      "module": "routers.memory",
+      "layer": "router",
+      "summary": "Long-term memory entries (per user) + memory overview/search over entries and tasks.",
+      "classes": [],
+      "functions": [
+        "overview",
+        "list_entries",
+        "search",
+        "create_entry",
+        "update_entry",
+        "delete_entry",
+        "clear_entries"
+      ],
+      "prefixes": [
+        "/memory"
+      ],
+      "endpoints": [
+        "DELETE ",
+        "DELETE /{entry_id}",
+        "GET ",
+        "GET /overview",
+        "GET /search",
+        "PATCH /{entry_id}",
+        "POST "
+      ],
+      "tests": [
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": [
+        "backend/routers/assistant.py"
+      ]
+    },
+    {
+      "path": "backend/routers/meta.py",
+      "module": "routers.meta",
+      "layer": "router",
+      "summary": "Public instance identity: used by the desktop shell (readiness), and later by the cloud bridge / mobile app.",
+      "classes": [],
+      "functions": [
+        "ensure_instance",
+        "get_meta"
+      ],
+      "prefixes": [],
+      "endpoints": [
+        "GET /meta"
+      ],
+      "tests": [
+        "backend/tests/test_desktop_core.py",
+        "backend/tests/test_hub_security.py",
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": []
+    },
+    {
+      "path": "backend/routers/plugins.py",
+      "module": "routers.plugins",
+      "layer": "router",
+      "summary": "Plugin registry. Registering/enabling a plugin records its manifest; it does NOT connect any third-party service.",
+      "classes": [],
+      "functions": [
+        "normalise",
+        "load",
+        "register_plugin",
+        "list_plugins",
+        "get_plugin",
+        "set_plugin_enabled",
+        "add_capability",
+        "remove_capability",
+        "list_capabilities",
+        "delete_plugin"
+      ],
+      "prefixes": [],
+      "endpoints": [
+        "DELETE /plugins/{plugin_id}",
+        "DELETE /plugins/{plugin_id}/capabilities/{key}",
+        "GET /capabilities",
+        "GET /plugins",
+        "GET /plugins/{plugin_id}",
+        "PATCH /plugins/{plugin_id}",
+        "POST /plugins",
+        "POST /plugins/{plugin_id}/capabilities"
+      ],
+      "tests": [
+        "backend/tests/test_security_phase2.py"
+      ],
+      "required_by": []
+    },
+    {
+      "path": "backend/routers/report.py",
+      "module": "routers.report",
+      "layer": "router",
+      "summary": "",
+      "classes": [],
+      "functions": [
+        "get_report",
+        "get_report_section"
+      ],
+      "prefixes": [
+        "/report"
+      ],
+      "endpoints": [
+        "GET ",
+        "GET /sections/{slug}"
+      ],
+      "tests": [],
+      "required_by": []
+    },
+    {
+      "path": "backend/routers/security.py",
+      "module": "routers.security",
+      "layer": "router",
+      "summary": "Live security feed for admins: recent security-relevant audit events + 24 h counters.",
+      "classes": [
+        "SecurityCounts",
+        "SecurityFeed"
+      ],
+      "functions": [
+        "security_events"
+      ],
+      "prefixes": [
+        "/security"
+      ],
+      "endpoints": [
+        "GET /events"
+      ],
+      "tests": [
+        "backend/tests/test_hub_security.py",
+        "backend/tests/test_sqlite_security_integration.py",
+        "backend/tests/test_tscheck_active_session_counter.py",
+        "backend/tests/test_tscheck_security_feed.py"
+      ],
+      "required_by": []
+    },
+    {
+      "path": "backend/routers/settings.py",
+      "module": "routers.settings",
+      "layer": "router",
+      "summary": "Settings Center: per-user (general, voice, profile) and system-wide (permissions, internet, security) settings.",
+      "classes": [],
+      "functions": [
+        "get_settings",
+        "put_general",
+        "put_voice",
+        "put_conversation",
+        "patch_profile",
+        "put_permissions",
+        "put_internet",
+        "put_security"
+      ],
+      "prefixes": [
+        "/settings"
+      ],
+      "endpoints": [
+        "GET ",
+        "PATCH /profile",
+        "PUT /conversation",
+        "PUT /general",
+        "PUT /internet",
+        "PUT /permissions",
+        "PUT /security",
+        "PUT /voice"
+      ],
+      "tests": [
+        "backend/tests/test_hub_security.py",
+        "backend/tests/test_sqlite_security_integration.py",
+        "backend/tests/test_tscheck_active_session_counter.py",
+        "backend/tests/test_tscheck_security_feed.py"
+      ],
+      "required_by": [
+        "backend/routers/assistant.py"
+      ]
+    },
+    {
+      "path": "backend/routers/system.py",
+      "module": "routers.system",
+      "layer": "router",
+      "summary": "Live system summary computed from SQLite. External services are reported as not connected — never active.",
+      "classes": [],
+      "functions": [
+        "system_status"
+      ],
+      "prefixes": [
+        "/system"
+      ],
+      "endpoints": [
+        "GET /status"
+      ],
+      "tests": [
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": []
+    },
+    {
+      "path": "backend/routers/tasks.py",
+      "module": "routers.tasks",
+      "layer": "router",
+      "summary": "",
+      "classes": [],
+      "functions": [
+        "create_task",
+        "list_tasks",
+        "get_task",
+        "update_task_status",
+        "update_task"
+      ],
+      "prefixes": [
+        "/tasks"
+      ],
+      "endpoints": [
+        "GET ",
+        "GET /{task_id}",
+        "PATCH /{task_id}",
+        "PATCH /{task_id}/status",
+        "POST "
+      ],
+      "tests": [
+        "backend/tests/test_sqlite_security_integration.py"
+      ],
+      "required_by": []
+    },
+    {
+      "path": "backend/routers/voice_providers.py",
+      "module": "routers.voice_providers",
+      "layer": "router",
+      "summary": "External voice providers (ElevenLabs). Admin manages the key (Fernet-encrypted, only a mask is ever returned);",
+      "classes": [],
+      "functions": [
+        "load",
+        "eleven_key",
+        "to_public",
+        "providers",
+        "update",
+        "test"
+      ],
+      "prefixes": [
+        "/voice-providers"
+      ],
+      "endpoints": [
+        "GET "
+      ],
+      "tests": [
+        "backend/tests/test_sqlite_security_integration.py",
+        "backend/tests/test_tts.py"
+      ],
+      "required_by": [
+        "backend/routers/machine.py"
+      ]
+    },
+    {
+      "path": "backend/models/assistant.py",
+      "module": "models.assistant",
+      "layer": "model",
+      "summary": "Assistant-driven settings management + system diagnostics. TS mirror: frontend/src/lib/assistant.ts.",
+      "classes": [
+        "AssistantCommand",
+        "SettingOp",
+        "AppliedChange",
+        "PendingAction",
+        "AssistantResult",
+        "CheckResult",
+        "DiagnosticReport"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": [
+        "backend/lib/diagnostics.py",
+        "backend/routers/assistant.py"
+      ]
+    },
+    {
+      "path": "backend/models/auth.py",
+      "module": "models.auth",
+      "layer": "model",
+      "summary": "Auth models. Mirrored by hand in frontend/src/lib/auth.ts.",
+      "classes": [
+        "LoginRequest",
+        "UserPublic",
+        "SessionInfo",
+        "UserCreate",
+        "UserDisabledUpdate",
+        "SetupStatus",
+        "SetupRequest",
+        "PasswordChange",
+        "EnrollmentCreate",
+        "EnrollmentCode",
+        "AgentTokenRotated"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": [
+        "backend/routers/agents.py",
+        "backend/routers/auth.py"
+      ]
+    },
+    {
+      "path": "backend/models/core.py",
+      "module": "models.core",
+      "layer": "model",
+      "summary": "Persistent Phase-1 models: tasks, agents, safe actions, audit events, plugins, system status.",
+      "classes": [
+        "Doc",
+        "TaskCreate",
+        "TaskUpdate",
+        "TaskStatusUpdate",
+        "Task",
+        "AgentRegister",
+        "AgentHeartbeat",
+        "Agent",
+        "AgentView",
+        "AgentRegistration",
+        "ActionCreate",
+        "ActionDecision",
+        "SafeAction",
+        "AuditEvent",
+        "CapabilityIn",
+        "Capability",
+        "PluginCreate",
+        "PluginEnabledUpdate",
+        "Plugin",
+        "CapabilityListing",
+        "ExternalService",
+        "SystemStatus"
+      ],
+      "functions": [
+        "utcnow",
+        "new_id"
+      ],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_hub_security.py"
+      ],
+      "required_by": [
+        "backend/lib/audit.py",
+        "backend/lib/automation.py",
+        "backend/lib/diagnostics.py",
+        "backend/lib/hub/engine.py",
+        "backend/lib/hub/handlers.py",
+        "backend/lib/hub/webhook_guard.py",
+        "backend/lib/model_tracker.py",
+        "backend/lib/security.py",
+        "backend/lib/settings_store.py",
+        "backend/models/assistant.py",
+        "backend/models/hub.py",
+        "backend/models/settings.py",
+        "backend/routers/actions.py",
+        "backend/routers/agents.py",
+        "backend/routers/ai.py",
+        "backend/routers/ai_agents.py",
+        "backend/routers/assistant.py",
+        "backend/routers/audit.py",
+        "backend/routers/automations.py",
+        "backend/routers/hub.py",
+        "backend/routers/machine.py",
+        "backend/routers/memory.py",
+        "backend/routers/meta.py",
+        "backend/routers/plugins.py",
+        "backend/routers/security.py",
+        "backend/routers/settings.py",
+        "backend/routers/system.py",
+        "backend/routers/tasks.py",
+        "backend/routers/voice_providers.py"
+      ]
+    },
+    {
+      "path": "backend/models/desktop_release.py",
+      "module": "models.desktop_release",
+      "layer": "model",
+      "summary": "",
+      "classes": [
+        "DesktopRelease"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": [
+        "backend/routers/desktop_release.py"
+      ]
+    },
+    {
+      "path": "backend/models/hub.py",
+      "module": "models.hub",
+      "layer": "model",
+      "summary": "Uygulama Merkezi + Uzman Ajanlar (App Hub) models.",
+      "classes": [
+        "CredField",
+        "OpDef",
+        "MethodState",
+        "PlatformCard",
+        "PlatformDetail",
+        "ConnectionUpdate",
+        "ConnectionTestResult",
+        "OAuthStart",
+        "AgentSchedule",
+        "AgentStats",
+        "AgentView",
+        "AgentUpdate",
+        "AgentControl",
+        "AgentMemoryEntry",
+        "HubTaskCreate",
+        "HubTask",
+        "Approval",
+        "ApprovalDecision",
+        "ActivityEntry",
+        "HandoffEntry",
+        "WebhookEvent",
+        "OrchestrateRequest",
+        "PlanStep",
+        "HubRun",
+        "OrchestrateReply",
+        "HubHealth",
+        "WebhookSecretState",
+        "HubSecurityCheck"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_hub_sqlite_repository.py"
+      ],
+      "required_by": [
+        "backend/lib/hub/catalog.py",
+        "backend/lib/hub/engine.py",
+        "backend/lib/hub/orchestrator.py",
+        "backend/routers/hub.py"
+      ]
+    },
+    {
+      "path": "backend/models/meta.py",
+      "module": "models.meta",
+      "layer": "model",
+      "summary": "Instance meta model. Mirrored by hand in frontend/src/lib/auth.ts (AppMeta).",
+      "classes": [
+        "AppMeta"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": [
+        "backend/routers/meta.py"
+      ]
+    },
+    {
+      "path": "backend/models/report.py",
+      "module": "models.report",
+      "layer": "model",
+      "summary": "",
+      "classes": [
+        "ReportSection",
+        "ArchitectureNode",
+        "ArchitectureEdge",
+        "RiskItem",
+        "RoadmapPhase",
+        "MockService",
+        "ReportEnvelope"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [],
+      "required_by": [
+        "backend/routers/report.py"
+      ]
+    },
+    {
+      "path": "backend/models/settings.py",
+      "module": "models.settings",
+      "layer": "model",
+      "summary": "Settings Center models (Ayarlar Merkezi).",
+      "classes": [
+        "GeneralSettings",
+        "VoiceSettings",
+        "ConversationSettings",
+        "UserSettings",
+        "ProfileUpdate",
+        "PermissionSettings",
+        "InternetSettings",
+        "SecurityPrefs",
+        "AiDefault",
+        "SystemSettings",
+        "AiRoute",
+        "AiRouting",
+        "AiRouteStatus",
+        "AiRoutingView",
+        "RouteTestResult",
+        "RuntimeInfo",
+        "SettingsBundle",
+        "AiProviderCreate",
+        "AiProviderUpdate",
+        "AiProvider",
+        "AiTestRequest",
+        "AiTestResult",
+        "AiOverview",
+        "MemoryCreate",
+        "MemoryUpdate",
+        "MemoryEntry",
+        "MemoryOverview",
+        "MemorySearchResult",
+        "AiAgentCreate",
+        "AiAgentUpdate",
+        "AiAgent",
+        "MachineAgentStats",
+        "AutomationCreate",
+        "AutomationEnabledUpdate",
+        "Automation",
+        "AutomationRun",
+        "ApkUpdate",
+        "ApkFile",
+        "ChatRequest",
+        "ConversationMessage",
+        "ChatReply",
+        "ModelUse",
+        "ActiveModel",
+        "ChatStatus",
+        "RecallPreview",
+        "TtsRequest",
+        "GpuInfo",
+        "HardwareInfo",
+        "DiskInfo",
+        "JarvisDataUsage",
+        "StorageInfo",
+        "VoiceProviderVoice",
+        "VoiceProviderPublic",
+        "VoiceProviderUpdate",
+        "CapabilityPublic",
+        "GreetingReply"
+      ],
+      "functions": [],
+      "prefixes": [],
+      "endpoints": [],
+      "tests": [
+        "backend/tests/test_tts.py"
+      ],
+      "required_by": [
+        "backend/lib/automation.py",
+        "backend/lib/capabilities.py",
+        "backend/lib/diagnostics.py",
+        "backend/lib/model_router.py",
+        "backend/lib/model_tracker.py",
+        "backend/lib/settings_store.py",
+        "backend/routers/ai.py",
+        "backend/routers/ai_agents.py",
+        "backend/routers/apks.py",
+        "backend/routers/assistant.py",
+        "backend/routers/automations.py",
+        "backend/routers/capabilities.py",
+        "backend/routers/chat.py",
+        "backend/routers/machine.py",
+        "backend/routers/memory.py",
+        "backend/routers/settings.py",
+        "backend/routers/voice_providers.py"
+      ]
+    }
+  ]
+}

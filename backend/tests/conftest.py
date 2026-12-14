@@ -114,3 +114,50 @@ def pytest_sessionfinish(session, exitstatus):
     since = getattr(session.config, "_cleanup_since", None)
     if since is not None:
         print(f"\n[test-cleanup] {cleanup_test_records(since)}")
+
+
+def _clear_closed_event_loop():
+    """Leave LiteLLM's exit hook a usable loop without changing a live one."""
+    import asyncio
+
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        return
+    if loop.is_closed():
+        asyncio.set_event_loop(None)
+
+
+def pytest_unconfigure(config):
+    # Flush pending LiteLLM callbacks before its exit hook creates and closes
+    # a new current loop. The library's normal client cleanup remains enabled.
+    import asyncio
+    import sys
+    import warnings
+
+    if "litellm" not in sys.modules:
+        return
+    module = sys.modules.get("litellm.litellm_core_utils.logging_worker")
+    worker = getattr(module, "GLOBAL_LOGGING_WORKER", None)
+    queue = getattr(worker, "_queue", None)
+    if queue is not None and not queue.empty():
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            return  # An embedding host owns the running loop and its cleanup.
+        try:
+            try:
+                loop = asyncio.get_event_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None and not loop.is_closed():
+                if loop.is_running():
+                    return
+                loop.run_until_complete(worker.clear_queue())
+            else:
+                asyncio.run(worker.clear_queue())
+        except Exception as exc:
+            warnings.warn(f"LiteLLM test cleanup failed: {type(exc).__name__}", RuntimeWarning)
+    _clear_closed_event_loop()
