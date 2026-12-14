@@ -9,7 +9,7 @@ rust-version = "1.77"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["updater"] }
+tauri = { version = "2" }
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 
