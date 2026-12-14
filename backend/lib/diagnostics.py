@@ -11,7 +11,8 @@ from lib.automation import next_run, run_due
 from lib.auth_store import get_auth_repository
 from lib.data_sqlite import AIProvidersSQLiteRepository, AutomationSQLiteRepository, MemorySQLiteRepository
 from lib.llm import LlmError, complete, emergent_key, provider_key
-from lib.secrets_box import decrypt, encryption_ready
+from lib.secrets_box import decrypt, encryption_ready, scrub
+from lib.tts import synthesize as synthesize_natural
 from lib.settings_store import get_system, get_user, set_user_section
 from models.assistant import CheckResult, PendingAction, SettingOp
 from models.core import utcnow
@@ -116,8 +117,7 @@ async def run_checks(user: dict) -> tuple[list[CheckResult], list[PendingAction]
         results.append(CheckResult(id="tts", area="Ses", name="Doğal ses üretimi", status="not_configured", section="ses", cause="Emergent anahtarı yok"))
     else:
         try:
-            from emergentintegrations.llm.openai import OpenAITextToSpeech
-            audio = await asyncio.wait_for(OpenAITextToSpeech(api_key=emergent_key()).generate_speech(text="Sistem denetimi.", model="tts-1", voice=v.openai_voice, speed=v.rate), 30)
+            audio = await asyncio.wait_for(synthesize_natural(emergent_key(), text="Sistem denetimi.", model="tts-1", voice=v.openai_voice, speed=v.rate, emergent=True), 30)
             ok = len(audio) > 1000
             results.append(CheckResult(id="tts", area="Ses", name=f"Doğal ses üretimi ({v.openai_voice})", section="ses", status="ok" if ok else "failing",
                                        detail=f"{len(audio)} bayt mp3 · hız {v.rate}×", cause="" if ok else "Boş ses döndü"))
@@ -127,7 +127,7 @@ async def run_checks(user: dict) -> tuple[list[CheckResult], list[PendingAction]
             if v.voice_reply and v.engine == "openai":  # personal setting → safe to fix directly
                 await set_user_section(user["id"], "voice", v.model_copy(update={"engine": "browser"}).model_dump())
                 repaired, note = True, "Sesli yanıt geçici olarak tarayıcı sesine alındı"
-            results.append(CheckResult(id="tts", area="Ses", name="Doğal ses üretimi", status="connection_error", section="ses", cause=str(exc)[:200],
+            results.append(CheckResult(id="tts", area="Ses", name="Doğal ses üretimi", status="connection_error", section="ses", cause=scrub(str(exc), emergent_key())[:200],
                                        fix="Daha sonra tekrar deneyin; Ses Ayarları'ndan doğal sese geri dönebilirsiniz", repaired=repaired, repair_note=note))
     results.append(CheckResult(id="voice_reply", area="Ses", name="Sesli yanıt (tarayıcıda çalma)", status="untestable", section="ses",
                                detail=f"ayar: {'açık' if v.voice_reply else 'kapalı'} · {v.engine}",

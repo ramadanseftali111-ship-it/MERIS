@@ -109,6 +109,23 @@ def test_model_question_detection():
         assert not mt.is_model_question(t), t
 
 
+async def test_emergent_tracking_does_not_invent_missing_model(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    calls = []
+    async def completion(**_kwargs):
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="OK"))], model=None)
+    async def record(*args, **kwargs):
+        calls.append((args, kwargs))
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(acompletion=completion))
+    monkeypatch.setenv("EMERGENT_LLM_KEY", "sk-emergent-fixture")
+    monkeypatch.setattr(llm.tracker, "record", record)
+    text, served = await llm.complete_ex({"kind": "emergent"}, "openai/requested", "s", [{"role": "user", "content": "x"}], source="chat", user_id="u")
+    assert (text, served) == ("OK", None)
+    assert calls[0][0][1:3] == ("openai/requested", None)
+    assert calls[0][1]["source"] == "chat"
+
+
 def test_served_name_rejects_junk():
     assert mt.served_name(" gpt-6-luna ") == "gpt-6-luna"
     assert mt.served_name("") is None and mt.served_name(None) is None and mt.served_name("x" * 200) is None and mt.served_name("a\nb") is None
