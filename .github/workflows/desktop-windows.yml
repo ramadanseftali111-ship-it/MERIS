@@ -1,15 +1,23 @@
 name: Windows masaüstü test derlemesi
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop-windows.yml'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows:
     runs-on: windows-2022
     timeout-minutes: 90
+    permissions:
+      contents: read
     defaults:
       run:
         shell: pwsh
@@ -171,57 +179,81 @@ jobs:
             ci-artifacts/CHECKSUM.txt
           if-no-files-found: error
 
-      - name: Create GitHub Release (DRAFT)
-        if: success()
+  create-release:
+    name: Create GitHub Release (DRAFT)
+    runs-on: ubuntu-latest
+    needs: build-windows
+    if: github.event_name == 'workflow_dispatch' && needs.build-windows.result == 'success'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ramadan-jarvis-windows-test-setup
+          path: ci-artifacts
+
+      - name: Create DRAFT Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
-          $config = Get-Content -Raw 'desktop/src-tauri/tauri.conf.json' | ConvertFrom-Json
-          $version = $config.version
-          $tag = "v${version}"
-
-          # Setup.exe location
-          $installer = "desktop/src-tauri/target/release/bundle/nsis/$($config.productName)_${version}_x64-setup.exe"
-
-          if (-not (Test-Path $installer)) {
-            throw "Installer not found: $installer"
-          }
-
-          $size = (Get-Item $installer).Length
-          $hash = (Get-FileHash -Algorithm SHA256 $installer).Hash
-
+          set -e
+          
+          # Parse tauri.conf.json using jq
+          version=$(jq -r '.version' desktop/src-tauri/tauri.conf.json)
+          tag="v${version}"
+          
+          # Find Setup.exe in artifact
+          installer=$(find ci-artifacts -name "*.exe" -type f | head -1)
+          
+          if [ -z "$installer" ] || [ ! -f "$installer" ]; then
+            echo "❌ Installer not found in artifact"
+            exit 1
+          fi
+          
+          # Calculate file size and SHA-256 hash
+          size=$(stat -f%z "$installer" 2>/dev/null || stat -c%s "$installer" 2>/dev/null || wc -c < "$installer")
+          hash=$(sha256sum "$installer" | awk '{print $1}')
+          installer_name=$(basename "$installer")
+          size_mb=$(echo "scale=1; $size / 1048576" | bc)
+          
           # Create release notes
-          $notes = @"
+          read -r -d '' notes << 'ENDNOTES' || true
           ## RAMADAN J.A.R.V.I.S. Desktop v${version}
-
+          
           ### Download & Install
           1. Download **Setup.exe** from Assets below
           2. Run installer (admin rights not required, per-user install)
-
+          
           ### Auto-Updates
           After installation, the app will automatically check for new versions and update silently.
-
+          
           ### Verification
           **SHA-256:** \`${hash}\`
-
+          
           If you want to verify manually:
           \`\`\`powershell
           certutil -hashfile Setup.exe SHA256
           \`\`\`
-          "@
-
+          ENDNOTES
+          
           # Create DRAFT release (not public yet)
-          gh release create $tag `
-            --title "RAMADAN J.A.R.V.I.S. v${version}" `
-            --notes $notes `
-            --draft `
-            --repo ${{ github.repository }} `
-            $installer
-
-          Write-Host "✅ DRAFT release created: $tag"
-          Write-Host "   Installer: $(Split-Path $installer -Leaf) ($('{0:F1}' -f ($size/1MB)) MB)"
-          Write-Host "   SHA-256: $hash"
-          Write-Host ""
-          Write-Host "   📌 Status: DRAFT (not public)"
-          Write-Host "   📌 Action: Maintainer must review & click 'Publish' in GitHub UI"
-          Write-Host "   📌 URL: https://github.com/${{ github.repository }}/releases/tag/$tag"
+          gh release create "$tag" \
+            --title "RAMADAN J.A.R.V.I.S. v${version}" \
+            --notes "$notes" \
+            --draft \
+            --repo "${{ github.repository }}" \
+            "$installer"
+          
+          echo "✅ DRAFT release created: $tag"
+          echo "   Installer: $installer_name ($size_mb MB)"
+          echo "   SHA-256: $hash"
+          echo ""
+          echo "   📌 Status: DRAFT (not public)"
+          echo "   📌 Action: Maintainer must review & click 'Publish' in GitHub UI"
+          echo "   📌 URL: https://github.com/${{ github.repository }}/releases/tag/$tag"
