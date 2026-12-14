@@ -31,13 +31,5 @@
         "languages": ["Turkish", "English"]
       }
     }
-  },
-  "updater": {
-    "active": false,
-    "dialog": true,
-    "pubkey": null,
-    "endpoints": [
-      "https://github.com/ramadanseftali111-ship-it/ramadan-jarvis/releases/latest"
-    ]
   }
 }
