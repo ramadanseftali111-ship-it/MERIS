@@ -5,7 +5,9 @@ on:
     branches:
       - main
     paths:
+      - 'backend/**'
       - 'desktop/**'
+      - 'frontend/**'
       - '.github/workflows/desktop-windows.yml'
   workflow_dispatch:
 
@@ -223,24 +225,22 @@ jobs:
           size_mb=$(echo "scale=1; $size / 1048576" | bc)
           
           # Create release notes
-          read -r -d '' notes << 'ENDNOTES' || true
-          ## RAMADAN J.A.R.V.I.S. Desktop v${version}
-          
-          ### Download & Install
-          1. Download **Setup.exe** from Assets below
-          2. Run installer (admin rights not required, per-user install)
-          
-          ### Auto-Updates
-          After installation, the app will automatically check for new versions and update silently.
-          
-          ### Verification
-          **SHA-256:** \`${hash}\`
-          
-          If you want to verify manually:
-          \`\`\`powershell
-          certutil -hashfile Setup.exe SHA256
-          \`\`\`
-          ENDNOTES
+          notes=$(cat << EOF
+## RAMADAN J.A.R.V.I.S. Desktop v${version}
+
+### Download & Install
+1. Download **Setup.exe** from Assets below
+2. Run installer (admin rights not required, per-user install)
+
+### Verification
+**SHA-256:** \`${hash}\`
+
+If you want to verify manually:
+\`\`\`powershell
+certutil -hashfile Setup.exe SHA256
+\`\`\`
+EOF
+)
           
           # Create DRAFT release (not public yet)
           gh release create "$tag" \
