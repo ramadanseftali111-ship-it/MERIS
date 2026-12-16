@@ -69,10 +69,20 @@ export function webglSupported() {
 
 export default function HoloScene(props: Props) {
   const [ready, setReady] = useState(false);
+  const [idle, setIdle] = useState(document.documentElement.dataset.idle === "1");
   useEffect(() => { const id = window.setTimeout(() => setReady(true), 30); return () => window.clearTimeout(id); }, []);
+  useEffect(() => {
+    const root = document.documentElement;
+    const update = () => setIdle(root.dataset.idle === "1");
+    const observer = new MutationObserver(update);
+    observer.observe(root, { attributes: true, attributeFilter: ["data-idle"] });
+    update();
+    return () => observer.disconnect();
+  }, []);
   return (
     <div className="holo-canvas" data-testid="holo-canvas" data-ready={ready}>
       <Canvas
+        frameloop={idle ? "demand" : "always"}
         dpr={props.lowPower ? 1 : [1, 1.75]}
         camera={{ fov: FOV, near: 0.1, far: 80, position: [0, 0, 7] }}
         gl={{ antialias: false, alpha: false, powerPreference: "high-performance", toneMapping: THREE.NoToneMapping }}
