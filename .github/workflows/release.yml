@@ -61,15 +61,20 @@ jobs:
           $version = "${{ needs.validate-version.outputs.version }}"
           $confPath = "desktop/src-tauri/tauri.conf.json"
           $cargoPath = "desktop/src-tauri/Cargo.toml"
-          
-          # Update tauri.conf.json
-          $conf = Get-Content $confPath | ConvertFrom-Json
-          $conf.version = $version
-          $conf | ConvertTo-Json | Set-Content $confPath
-          
-          # Update Cargo.toml (simple regex)
-          (Get-Content $cargoPath) -replace 'version = "[^"]*"', "version = `"$version`"" | Set-Content $cargoPath
-          
+
+          # Targeted text replace only. A ConvertFrom-Json/ConvertTo-Json round-trip
+          # corrupts nested objects because ConvertTo-Json defaults to depth 2.
+          $conf = [System.IO.File]::ReadAllText($confPath)
+          $conf = $conf -replace '"version":\s*"[^"]*"', ('"version": "' + $version + '"')
+          [System.IO.File]::WriteAllText($confPath, $conf, (New-Object System.Text.UTF8Encoding($false)))
+
+          # Only the [package] version line (dependencies have their version inside braces).
+          $cargo = [System.IO.File]::ReadAllText($cargoPath)
+          $cargo = $cargo -replace '(?m)^version = "[^"]*"', ('version = "' + $version + '"')
+          [System.IO.File]::WriteAllText($cargoPath, $cargo, (New-Object System.Text.UTF8Encoding($false)))
+
+          if (-not (Select-String -Path $confPath -Pattern ('"version": "' + [regex]::Escape($version) + '"') -Quiet)) { throw 'tauri.conf.json version not updated' }
+          if (-not (Select-String -Path $cargoPath -Pattern ('^version = "' + [regex]::Escape($version) + '"') -Quiet)) { throw 'Cargo.toml version not updated' }
           Write-Host "✅ Updated version to $version"
 
       - uses: actions/setup-node@v4
