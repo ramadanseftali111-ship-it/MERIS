@@ -149,7 +149,9 @@ jobs:
           if (-not (Test-Path $sigPath)) { throw 'Updater signature (.sig) not found - createUpdaterArtifacts must be enabled and the signing key set.' }
           Copy-Item $sigPath 'release-artifacts'
           $sig = (Get-Content $sigPath -Raw).Trim()
-          $assetUrl = "https://github.com/${{ github.repository }}/releases/download/v$version/$($installer.Name)"
+          # Asset is renamed to dots when uploaded (see "Prepare release artifacts"), keep the URL in sync.
+          $assetName = $installer.Name -replace ' ', '.'
+          $assetUrl = "https://github.com/${{ github.repository }}/releases/download/v$version/$assetName"
           $entry = @{ signature = $sig; url = $assetUrl }
           $latest = @{
             version   = $version
