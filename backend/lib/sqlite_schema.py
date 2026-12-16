@@ -166,6 +166,7 @@ def apply_schema(runtime: SQLiteRuntime, schema_path: str | Path | None = None) 
     sql = _repeatable_sql(path.read_text(encoding="utf-8"))
     with runtime.immediate_transaction() as connection:
         connection.executescript(sql)
+    apply_column_migrations(runtime)
 
     tables = table_names(runtime)
     missing = sorted(set(SCHEMA_TABLES) - set(tables))
@@ -179,6 +180,30 @@ def apply_schema(runtime: SQLiteRuntime, schema_path: str | Path | None = None) 
         "missing_tables": missing,
         "extra_tables": extra,
     }
+
+
+# Columns added after the source schema was frozen. Applied with ALTER TABLE so
+# existing databases keep their rows; the check makes it idempotent.
+COLUMN_MIGRATIONS = (
+    ("tasks", "user_id", "TEXT"),
+)
+
+COLUMN_MIGRATION_INDEXES = (
+    ("tasks", "idx_tasks__user_created", '("user_id" ASC, "created_at" DESC)'),
+)
+
+
+def apply_column_migrations(runtime: SQLiteRuntime) -> dict[str, object]:
+    added: list[str] = []
+    with runtime.immediate_transaction() as connection:
+        for table, column, declaration in COLUMN_MIGRATIONS:
+            existing = {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')}
+            if column not in existing:
+                connection.execute(f'ALTER TABLE "{table}" ADD COLUMN "{column}" {declaration}')
+                added.append(f"{table}.{column}")
+        for table, name, fields in COLUMN_MIGRATION_INDEXES:
+            connection.execute(f'CREATE INDEX IF NOT EXISTS "{name}" ON "{table}" {fields}')
+    return {"added_columns": added, "migration_index_count": len(COLUMN_MIGRATION_INDEXES)}
 
 
 def table_names(runtime: SQLiteRuntime) -> list[str]:
