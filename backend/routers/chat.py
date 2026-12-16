@@ -280,8 +280,8 @@ async def greeting(user: dict = Depends(require_user)) -> GreetingReply:
     last_user = next((message for message in reversed(chat_history) if message["role"] == "user"), None)
     today = today_iso()
     tasks = TasksSQLiteRepository(get_auth_repository().runtime)
-    open_tasks = tasks.count(exclude=("done", "cancelled"))
-    overdue = tasks.count(exclude=("done", "cancelled"), due_before=today)
+    open_tasks = tasks.count(user["id"], exclude=("done", "cancelled"))
+    overdue = tasks.count(user["id"], exclude=("done", "cancelled"), due_before=today)
     greeting_history = ChatSQLiteRepository(get_auth_repository().runtime).recent(user["id"], 100)
     recent_greets = [m["text"] for m in reversed(greeting_history)
                      if m["role"] == "assistant" and m.get("provider_name") == "greeting"][-5:]
