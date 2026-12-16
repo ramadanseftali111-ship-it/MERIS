@@ -142,14 +142,14 @@ jobs:
         run: |
           $config = Get-Content -Raw 'desktop/src-tauri/tauri.conf.json' | ConvertFrom-Json
           $version = $config.version
-          $nsisZip = Get-ChildItem 'desktop/src-tauri/target/release/bundle' -Recurse -Filter '*.nsis.zip' | Select-Object -First 1
-          if (-not $nsisZip) { throw 'Updater artifact (.nsis.zip) not found - createUpdaterArtifacts must be enabled and the signing key set.' }
-          $sigPath = "$($nsisZip.FullName).sig"
-          if (-not (Test-Path $sigPath)) { throw 'Updater signature (.sig) not found.' }
-          Copy-Item $nsisZip.FullName 'release-artifacts'
+          $installer = Get-ChildItem 'desktop/src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'NSIS installer not found.' }
+          # Tauri v2 default: the updater artifact is the installer itself, signed into <installer>.sig
+          $sigPath = "$($installer.FullName).sig"
+          if (-not (Test-Path $sigPath)) { throw 'Updater signature (.sig) not found - createUpdaterArtifacts must be enabled and the signing key set.' }
           Copy-Item $sigPath 'release-artifacts'
           $sig = (Get-Content $sigPath -Raw).Trim()
-          $assetUrl = "https://github.com/${{ github.repository }}/releases/download/v$version/$($nsisZip.Name)"
+          $assetUrl = "https://github.com/${{ github.repository }}/releases/download/v$version/$($installer.Name)"
           $entry = @{ signature = $sig; url = $assetUrl }
           $latest = @{
             version   = $version
@@ -158,7 +158,7 @@ jobs:
             platforms = @{ 'windows-x86_64' = $entry; 'windows-x86_64-nsis' = $entry }
           }
           $latest | ConvertTo-Json -Depth 6 | Set-Content 'release-artifacts/latest.json' -Encoding utf8
-          Write-Host "latest.json prepared for $version (signature length $($sig.Length))"
+          Write-Host "latest.json prepared for $version (signature length $($sig.Length), url $assetUrl)"
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
@@ -166,7 +166,6 @@ jobs:
           name: release-build-${{ needs.validate-version.outputs.version }}
           path: |
             release-artifacts/*.exe
-            release-artifacts/*.nsis.zip
             release-artifacts/*.sig
             release-artifacts/latest.json
             release-artifacts/SHA256_CHECKSUMS.txt
@@ -266,7 +265,7 @@ jobs:
             "$installer" \
             "release-artifacts/SHA256_CHECKSUMS.txt" \
             release-artifacts/latest.json \
-            release-artifacts/*.nsis.zip
+            release-artifacts/*.sig
           
           if [ "${{ inputs.draft }}" == "true" ]; then
             echo "✅ DRAFT release created: $tag"
