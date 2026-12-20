@@ -1,4 +1,4 @@
-name: Release Build & Publish
+﻿name: Release Build & Publish
 
 on:
   workflow_dispatch:
@@ -15,7 +15,7 @@ on:
 
 permissions:
   contents: write
-  
+
 jobs:
   validate-version:
     runs-on: ubuntu-latest
@@ -29,16 +29,16 @@ jobs:
           version="${{ inputs.version }}"
           # Remove 'v' prefix if present
           version=${version#v}
-          
+
           # Validate semantic versioning (MAJOR.MINOR.PATCH)
           if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "❌ Invalid version format: $version"
+            echo "Invalid version format: $version"
             echo "Expected format: v0.4.0 or 0.4.0"
             echo "is_valid=false" >> $GITHUB_OUTPUT
             exit 1
           fi
-          
-          echo "✅ Version valid: $version"
+
+          echo "Version valid: $version"
           echo "version=$version" >> $GITHUB_OUTPUT
           echo "is_valid=true" >> $GITHUB_OUTPUT
 
@@ -75,7 +75,7 @@ jobs:
 
           if (-not (Select-String -Path $confPath -Pattern ('"version": "' + [regex]::Escape($version) + '"') -Quiet)) { throw 'tauri.conf.json version not updated' }
           if (-not (Select-String -Path $cargoPath -Pattern ('^version = "' + [regex]::Escape($version) + '"') -Quiet)) { throw 'Cargo.toml version not updated' }
-          Write-Host "✅ Updated version to $version"
+          Write-Host "Updated version to $version"
 
       - uses: actions/setup-node@v4
         with:
@@ -107,35 +107,39 @@ jobs:
         run: |
           $config = Get-Content -Raw 'desktop/src-tauri/tauri.conf.json' | ConvertFrom-Json
           $version = $config.version
-          $productName = $config.productName -replace ' ', '.'
-          $path = "desktop/src-tauri/target/release/bundle/nsis/$($config.productName)_$($config.version)_x64-setup.exe"
-          $installer = Get-Item -LiteralPath $path
-          
+          $installer = Get-ChildItem 'desktop/src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe' | Select-Object -First 1
+
+          if (-not $installer) { throw 'NSIS installer not found.' }
           if ($installer.Length -le 0) { throw 'Installer is empty.' }
-          
+
           New-Item -ItemType Directory -Force release-artifacts | Out-Null
-          
-          # Copy Setup.exe
-          $setupName = "$productName`_$version`_x64-setup.exe"
+
+          # Stable asset name (used by README latest-download button and updater)
+          $setupName = "MERIS-Windows-x64-Setup.exe"
           $setupPath = Join-Path 'release-artifacts' $setupName
           Copy-Item -LiteralPath $installer.FullName -Destination $setupPath
-          
+
+          # Keep versioned copy for traceability
+          $versionedName = "MERIS_${version}_x64-setup.exe"
+          Copy-Item -LiteralPath $installer.FullName -Destination (Join-Path 'release-artifacts' $versionedName)
+
           # Calculate checksums
           $sha256 = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash
-          $sha256sum = "$sha256  $setupName"
-          
-          # Save checksum
-          Set-Content -Path 'release-artifacts/SHA256_CHECKSUMS.txt' -Value $sha256sum -Encoding ascii
-          
+          $sha256Versioned = (Get-FileHash -LiteralPath (Join-Path 'release-artifacts' $versionedName) -Algorithm SHA256).Hash
+          @(
+            "$sha256  $setupName"
+            "$sha256Versioned  $versionedName"
+          ) | Set-Content -Path 'release-artifacts/SHA256SUMS.txt' -Encoding ascii
+
           # Save metadata
           $metadata = @{
             version = $version
             installer = $setupName
+            versioned_installer = $versionedName
             size_mb = [math]::Round($installer.Length / 1MB, 1)
             sha256 = $sha256
             created = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
           } | ConvertTo-Json
-          
           Set-Content -Path 'release-artifacts/metadata.json' -Value $metadata
 
       - name: Prepare updater artifacts and latest.json
@@ -147,20 +151,19 @@ jobs:
           # Tauri v2 default: the updater artifact is the installer itself, signed into <installer>.sig
           $sigPath = "$($installer.FullName).sig"
           if (-not (Test-Path $sigPath)) { throw 'Updater signature (.sig) not found - createUpdaterArtifacts must be enabled and the signing key set.' }
-          Copy-Item $sigPath 'release-artifacts'
+          # Stable signature filename matching the stable setup name
+          Copy-Item $sigPath 'release-artifacts/MERIS-Windows-x64-Setup.exe.sig'
           $sig = (Get-Content $sigPath -Raw).Trim()
-          # Asset is renamed to dots when uploaded (see "Prepare release artifacts"), keep the URL in sync.
-          $assetName = $installer.Name -replace ' ', '.'
-          $assetUrl = "https://github.com/${{ github.repository }}/releases/download/v$version/$assetName"
+          $assetUrl = "https://github.com/${{ github.repository }}/releases/download/v$version/MERIS-Windows-x64-Setup.exe"
           $entry = @{ signature = $sig; url = $assetUrl }
           $latest = @{
             version   = $version
-            notes     = "RAMADAN J.A.R.V.I.S. v$version"
+            notes     = "MERIS v$version"
             pub_date  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
             platforms = @{ 'windows-x86_64' = $entry; 'windows-x86_64-nsis' = $entry }
           }
           $latest | ConvertTo-Json -Depth 6 | Set-Content 'release-artifacts/latest.json' -Encoding utf8
-          Write-Host "latest.json prepared for $version (signature length $($sig.Length), url $assetUrl)"
+          Write-Host "latest.json prepared for $version (stable asset: $assetUrl)"
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
@@ -170,7 +173,7 @@ jobs:
             release-artifacts/*.exe
             release-artifacts/*.sig
             release-artifacts/latest.json
-            release-artifacts/SHA256_CHECKSUMS.txt
+            release-artifacts/SHA256SUMS.txt
             release-artifacts/metadata.json
           if-no-files-found: error
 
@@ -194,44 +197,43 @@ jobs:
         id: notes
         run: |
           version="${{ needs.validate-version.outputs.version }}"
-          
-          # Read metadata
           metadata=$(cat release-artifacts/metadata.json)
           size_mb=$(echo "$metadata" | jq -r '.size_mb')
           sha256=$(echo "$metadata" | jq -r '.sha256')
-          
-          # Create release notes
+
           notes=$(cat <<- EOF
-            ## RAMADAN J.A.R.V.I.S. v${version}
-            
-            ### 📥 İndirme & Kurulum
-            
-            **Setup.exe** (Önerilen)
-            - Size: ${size_mb} MB
-            - Automated installation
-            - Desktop shortcut created
-            - Per-user install (no admin needed)
-            
-            **Verification**
+            ## MERIS v${version}
+
+            ### İndirme
+
+            **Windows (x64) — Setup (önerilen)**
+            - Dosya: \`MERIS-Windows-x64-Setup.exe\`
+            - Boyut: ${size_mb} MB
+            - Otomatik kurulum, kullanıcı bazlı (yönetici gerekmez)
+
+            **Doğrulama (SHA-256)**
             \`\`\`
-            SHA-256: ${sha256}
+            ${sha256}  MERIS-Windows-x64-Setup.exe
             \`\`\`
-            
-            Verify in PowerShell:
+
+            PowerShell:
             \`\`\`powershell
-            certutil -hashfile Setup.exe SHA256
+            Get-FileHash .\MERIS-Windows-x64-Setup.exe -Algorithm SHA256
             \`\`\`
-            
-            ### 💾 Veri Koruma
-            Existing data, settings, and database are preserved during update.
-            
-            ### 🔗 More Information
-            - [GitHub Repository](https://github.com/ramadanseftali111-ship-it/ramadan-jarvis)
-            - [Issues & Discussions](https://github.com/ramadanseftali111-ship-it/ramadan-jarvis/issues)
+
+            ### Otomatik Güncelleme
+            Mevcut MERIS kurulumu, imzalı \`latest.json\` üzerinden güncellemeyi denetler. İmza ve bütünlük doğrulaması uygulanır.
+
+            ### Veri Koruma
+            Güncelleme sırasında mevcut veriler, ayarlar ve veritabanı korunur.
+
+            ### Bağlantılar
+            - [MERIS Repository](https://github.com/ramadanseftali111-ship-it/MERIS)
+            - [Issues](https://github.com/ramadanseftali111-ship-it/MERIS/issues)
+            - [Releases](https://github.com/ramadanseftali111-ship-it/MERIS/releases)
           EOF
           )
-          
-          # Save to file (GitHub Actions multiline output)
+
           echo "RELEASE_NOTES<<RELEASE_NOTES_EOF" >> $GITHUB_ENV
           echo "$notes" >> $GITHUB_ENV
           echo "RELEASE_NOTES_EOF" >> $GITHUB_ENV
@@ -243,39 +245,32 @@ jobs:
           version="${{ needs.validate-version.outputs.version }}"
           tag="v${version}"
           draft_flag=""
-          
+
           if [ "${{ inputs.draft }}" == "true" ]; then
             draft_flag="--draft"
           fi
-          
-          # Find Setup.exe
-          installer=$(find release-artifacts -name "*-setup.exe" -type f | head -1)
-          
-          if [ -z "$installer" ] || [ ! -f "$installer" ]; then
-            echo "❌ Installer not found"
+
+          installer="release-artifacts/MERIS-Windows-x64-Setup.exe"
+          if [ ! -f "$installer" ]; then
+            echo "Installer not found: $installer"
             exit 1
           fi
-          
-          echo "📦 Creating release $tag"
-          echo "   Installer: $(basename $installer)"
-          
-          # Create release
+
+          echo "Creating release $tag"
           gh release create "$tag" \
-            --title "RAMADAN J.A.R.V.I.S. v${version}" \
+            --title "MERIS v${version}" \
             --notes "${{ env.RELEASE_NOTES }}" \
             $draft_flag \
             "$installer" \
-            "release-artifacts/SHA256_CHECKSUMS.txt" \
+            release-artifacts/MERIS_*_x64-setup.exe \
+            "release-artifacts/SHA256SUMS.txt" \
             release-artifacts/latest.json \
             release-artifacts/*.sig
-          
+
           if [ "${{ inputs.draft }}" == "true" ]; then
-            echo "✅ DRAFT release created: $tag"
-            echo "   Status: Review needed before publishing"
-            echo "   URL: https://github.com/${{ github.repository }}/releases/tag/$tag"
+            echo "DRAFT release created: $tag"
           else
-            echo "✅ Release published: $tag"
-            echo "   URL: https://github.com/${{ github.repository }}/releases/tag/$tag"
+            echo "Release published: $tag"
           fi
 
   notify:
@@ -285,10 +280,9 @@ jobs:
     steps:
       - name: Release summary
         run: |
-          echo "🎉 Release Build Summary"
-          echo "========================="
+          echo "Release Build Summary"
+          echo "====================="
           echo "Version: v${{ needs.validate-version.outputs.version }}"
           echo "Status: ${{ job.status }}"
           echo "Draft: ${{ inputs.draft }}"
-          echo ""
-          echo "📌 Next: Review and publish release on GitHub"
+          echo "Next: Review/publish release on GitHub (manual approval)."

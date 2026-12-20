@@ -1,0 +1,9 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" width="320" height="84" viewBox="0 0 320 84" role="img" aria-label="Linux AppImage - coming soon">
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1a2230"/><stop offset="100%" stop-color="#111827"/></linearGradient></defs>
+  <rect x="1" y="1" width="318" height="82" rx="14" fill="url(#bg)" stroke="#6b7280" stroke-opacity="0.45"/>
+  <g transform="translate(28,20)" fill="#9ca3af">
+    <path d="M20 0 8 18h7v10h10V18h7L20 0zm-10 32h20v4H10v-4z"/>
+  </g>
+  <text x="82" y="36" fill="#d8dee6" font-family="Segoe UI,Arial,sans-serif" font-size="24" font-weight="700">Linux AppImage</text>
+  <text x="82" y="58" fill="#8b98a8" font-family="Segoe UI,Arial,sans-serif" font-size="13">Yakında • Henüz yayınlanmadı</text>
+</svg>
